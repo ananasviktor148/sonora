@@ -4,6 +4,8 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::hotkeys::HotkeyConfig;
+
 static DATA_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 
 pub const EQ_FREQUENCIES: [f64; 10] = [
@@ -346,6 +348,7 @@ pub struct AppConfig {
     pub lyrics_auto_scroll: bool,
     pub shuffle: bool,
     pub repeat_mode: RepeatMode,
+    pub hotkeys: HotkeyConfig,
 }
 
 impl Default for AppConfig {
@@ -366,6 +369,7 @@ impl Default for AppConfig {
             lyrics_auto_scroll: true,
             shuffle: false,
             repeat_mode: RepeatMode::Off,
+            hotkeys: HotkeyConfig::default(),
         }
     }
 }
@@ -412,10 +416,15 @@ impl AppConfig {
         Self::data_dir().join("loudness_cache.json")
     }
 
+    pub fn wrapped_history_path() -> PathBuf {
+        Self::data_dir().join("wrapped_history.json")
+    }
+
     pub fn load() -> Self {
         let path = Self::config_path();
         if let Ok(content) = fs::read_to_string(&path) {
-            if let Ok(cfg) = serde_json::from_str::<Self>(&content) {
+            if let Ok(mut cfg) = serde_json::from_str::<Self>(&content) {
+                cfg.hotkeys.ensure_all_actions_present();
                 return cfg;
             }
         }

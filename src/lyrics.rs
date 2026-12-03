@@ -131,7 +131,15 @@ pub fn parse_lyrics(raw: &str, source: impl Into<String>) -> LyricsDocument {
     let plain_lines: Vec<String> = if !synced_lines.is_empty() {
         synced_lines.iter().map(|l| l.text.clone()).collect()
     } else {
-        normalized.lines().map(|l| l.trim_end().to_string()).collect()
+        let mut out: Vec<String> = normalized
+            .lines()
+            .map(|l| l.trim_end().to_string())
+            .filter(|l| !is_lrc_metadata_line(l))
+            .collect();
+        while out.first().map(|s| s.trim().is_empty()).unwrap_or(false) {
+            out.remove(0);
+        }
+        out
     };
 
     LyricsDocument {
@@ -141,6 +149,21 @@ pub fn parse_lyrics(raw: &str, source: impl Into<String>) -> LyricsDocument {
         source,
         tag_offset_ms,
     }
+}
+
+fn is_lrc_metadata_line(line: &str) -> bool {
+    let t = line.trim();
+    if !(t.starts_with('[') && t.ends_with(']')) {
+        return false;
+    }
+    let inner = &t[1..t.len() - 1];
+    let Some((tag, _)) = inner.split_once(':') else {
+        return false;
+    };
+    matches!(
+        tag.trim().to_ascii_lowercase().as_str(),
+        "ti" | "ar" | "al" | "au" | "by" | "re" | "ve" | "length" | "offset" | "tool"
+    )
 }
 
 fn parse_lrc(text: &str) -> (Vec<SyncedLine>, i64) {
@@ -545,12 +568,12 @@ pub fn fetch_online_lyrics(artist: &str, title: &str) -> Option<LyricsDocument> 
 fn item_to_doc(item: LrclibItem) -> Option<LyricsDocument> {
     if let Some(synced) = item.synced_lyrics {
         if !synced.trim().is_empty() {
-            return Some(parse_lyrics(&synced, "LRCLIB (Synced)"));
+            return Some(parse_lyrics(&synced, "LRCLIB"));
         }
     }
     if let Some(plain) = item.plain_lyrics {
         if !plain.trim().is_empty() {
-            return Some(parse_lyrics(&plain, "LRCLIB (Plain)"));
+            return Some(parse_lyrics(&plain, "LRCLIB"));
         }
     }
     None

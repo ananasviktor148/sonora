@@ -48,4 +48,11 @@ object SonoraNative {
   external fun nativeUploadLyricsText(rawText: String, sourceLabel: String)
   external fun nativeSetLyricsOffsetMs(offsetMs: Long)
   external fun nativeGetLyricsRaw(): String
+
+  external fun nativeGetWrappedJson(periodKey: String, includeSample: Boolean): String
+  external fun nativeTriggerWrappedSync(targetAddr: String)
+  external fun nativeSetWrappedAutoSync(enabled: Boolean)
+  external fun nativeExportWrappedSyncJson(): String
+  external fun nativeImportWrappedSyncJson(rawJson: String): String
+  external fun nativeCreateWrappedTopPlaylist(periodKey: String)
 }

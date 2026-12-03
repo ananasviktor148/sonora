@@ -209,6 +209,22 @@ class SonoraPlaybackService : Service() {
         SonoraNative.nativeSeek(pos / 1000.0)
         updateNotificationAndSession()
       }
+
+      override fun onFastForward() {
+        val snap = SonoraJsonParser.parseSnapshot(SonoraNative.nativeGetStateJson())
+        if (snap.duration > 0.0) {
+          SonoraNative.nativeSeek((snap.position + 10.0).coerceIn(0.0, snap.duration))
+          updateNotificationAndSession()
+        }
+      }
+
+      override fun onRewind() {
+        val snap = SonoraJsonParser.parseSnapshot(SonoraNative.nativeGetStateJson())
+        if (snap.duration > 0.0) {
+          SonoraNative.nativeSeek((snap.position - 10.0).coerceIn(0.0, snap.duration))
+          updateNotificationAndSession()
+        }
+      }
     })
     session.isActive = true
     mediaSession = session
@@ -380,6 +396,8 @@ class SonoraPlaybackService : Service() {
         PlaybackState.ACTION_PLAY_PAUSE or
         PlaybackState.ACTION_SKIP_TO_NEXT or
         PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+        PlaybackState.ACTION_FAST_FORWARD or
+        PlaybackState.ACTION_REWIND or
         PlaybackState.ACTION_SEEK_TO or
         PlaybackState.ACTION_STOP
       val stateObj = PlaybackState.Builder()

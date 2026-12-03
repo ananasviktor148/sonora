@@ -95,20 +95,25 @@ pub fn build_signal_path_str(
     let mut stages = Vec::new();
 
     // Stage 1: Source
+    let format_codec = if props.codec_name.is_empty()
+        || props.format_name.eq_ignore_ascii_case(&props.codec_name)
+    {
+        props.format_name.clone()
+    } else {
+        format!("{} · {}", props.format_name, props.codec_name)
+    };
     let src_detail = if props.is_dsd {
         format!(
-            "{} {} ({} · 1-bit · {}) via {}",
-            props.format_name,
-            props.codec_name,
+            "{} ({} · 1-bit DSD · {}) via {}",
+            format_codec,
             format_rate(props.source_sample_rate),
             channel_layout_label(props.channels),
             props.backend
         )
     } else {
         format!(
-            "{} {} ({} · {}-bit · {}) via {}",
-            props.format_name,
-            props.codec_name,
+            "{} ({} · {}-bit PCM · {}) via {}",
+            format_codec,
             format_rate(props.source_sample_rate),
             props.bit_depth,
             channel_layout_label(props.channels),
@@ -151,21 +156,37 @@ pub fn build_signal_path_str(
     }
 
     // Stage 3: Upsampler / Resampler
-    if !props.is_dop && output_rate != props.decoded_sample_rate {
-        let dir = if output_rate > props.decoded_sample_rate {
+    let desired_rate = config.upsample_mode.resolve_rate(props.decoded_sample_rate);
+    let clamped =
+        !props.is_dop && config.upsample_mode != UpsampleMode::Bypass && desired_rate > output_rate;
+    if !props.is_dop && (output_rate != props.decoded_sample_rate || clamped) {
+        let dir = if clamped {
+            "Upsampler (Clamped)"
+        } else if output_rate > props.decoded_sample_rate {
             "Upsampler"
         } else {
             "DAC Rate Match"
         };
-        stages.push(SignalPathStage {
-            title: dir.into(),
-            detail: format!(
+        let detail = if clamped {
+            format!(
+                "{} -> {} (Target {} clamped by DAC) · 64-bit Sinc ({})",
+                format_rate(props.decoded_sample_rate),
+                format_rate(output_rate),
+                format_rate(desired_rate),
+                config.resampler_quality.label()
+            )
+        } else {
+            format!(
                 "{} -> {} · 64-bit Sinc ({})",
                 format_rate(props.decoded_sample_rate),
                 format_rate(output_rate),
                 config.resampler_quality.label()
-            ),
-            lossless: true,
+            )
+        };
+        stages.push(SignalPathStage {
+            title: dir.into(),
+            detail,
+            lossless: !clamped,
         });
     }
 
@@ -326,6 +347,7 @@ mod desktop {
     #[derive(Debug, Clone)]
     pub struct AudioDeviceInfo {
         pub name: String,
+        pub backend: String,
         pub is_default: bool,
         pub max_channels: u16,
         pub min_sample_rate: u32,
@@ -338,11 +360,14 @@ mod desktop {
         pub position: f64,
         pub duration: f64,
         pub source_sample_rate: u32,
+        pub desired_sample_rate: u32,
         pub output_sample_rate: u32,
+        pub rate_clamped: bool,
         pub source_channels: u16,
         pub output_channels: u16,
         pub output_format_label: String,
         pub output_device_name: String,
+        pub output_backend_label: String,
         pub is_dsd: bool,
         pub is_dop: bool,
         pub upsampled: bool,
@@ -359,11 +384,14 @@ mod desktop {
                 position: 0.0,
                 duration: 0.0,
                 source_sample_rate: 0,
+                desired_sample_rate: 0,
                 output_sample_rate: 0,
+                rate_clamped: false,
                 source_channels: 0,
                 output_channels: 0,
                 output_format_label: String::new(),
                 output_device_name: String::new(),
+                output_backend_label: host_backend_label(cpal::default_host().id()),
                 is_dsd: false,
                 is_dop: false,
                 upsampled: false,
@@ -546,8 +574,16 @@ impl AudioEngine {
 
 // ── Device Enumeration & Config Selection ────────────────────────────────────
 
+fn host_backend_label(id: cpal::HostId) -> String {
+    match id.name() {
+        "WASAPI" => "WASAPI (Shared)".to_string(),
+        other => other.to_string(),
+    }
+}
+
 pub fn enumerate_output_devices() -> Vec<AudioDeviceInfo> {
     let host = cpal::default_host();
+    let backend = host_backend_label(host.id());
     let default_name = host
         .default_output_device()
         .and_then(|d| d.name().ok())
@@ -589,6 +625,7 @@ pub fn enumerate_output_devices() -> Vec<AudioDeviceInfo> {
 
             list.push(AudioDeviceInfo {
                 is_default: name == default_name,
+                backend: backend.clone(),
                 name,
                 max_channels: max_ch,
                 min_sample_rate: min_sr,
@@ -1446,6 +1483,9 @@ fn open_and_start_pipeline(
 
     let upsampled = !props.is_dop && output_rate > props.decoded_sample_rate;
     let downmixed = !props.is_dop && output_channels < props.channels;
+    let rate_clamped =
+        !props.is_dop && config.upsample_mode != UpsampleMode::Bypass && desired_rate > output_rate;
+    let output_backend_label = host_backend_label(cpal::default_host().id());
 
     let fmt_label = match chosen.sample_format {
         SampleFormat::F32 => "32-bit float",
@@ -1463,11 +1503,14 @@ fn open_and_start_pipeline(
         position: start_at,
         duration: track_info.duration,
         source_sample_rate: props.source_sample_rate,
+        desired_sample_rate: desired_rate,
         output_sample_rate: output_rate,
+        rate_clamped,
         source_channels: props.channels,
         output_channels,
         output_format_label: fmt_label.to_string(),
         output_device_name: device_name.clone(),
+        output_backend_label,
         is_dsd: props.is_dsd,
         is_dop: props.is_dop,
         upsampled,

@@ -2,7 +2,7 @@
 
 mod app;
 
-use sonora_core::{audio, config, lyrics, playlists};
+use sonora_core::{audio, config, hotkeys, lyrics, playlists, wrapped};
 
 use std::path::PathBuf;
 use std::sync::Arc;

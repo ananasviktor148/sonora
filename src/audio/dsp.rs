@@ -644,10 +644,14 @@ pub const SPECTRUM_BANDS: usize = 48;
 pub struct SpectrumAnalyzer {
     pub bands: [f32; SPECTRUM_BANDS],
     pub peaks: [f32; SPECTRUM_BANDS],
+    pub last_sample_rate: u32,
     window: Vec<f32>,
 }
 
 impl SpectrumAnalyzer {
+    pub const DB_FLOOR: f32 = -60.0;
+    pub const MIN_FREQ_HZ: f32 = 24.0;
+
     pub fn new() -> Self {
         let n = VISUALIZER_FFT_SIZE;
         let window: Vec<f32> = (0..n)
@@ -656,18 +660,68 @@ impl SpectrumAnalyzer {
         Self {
             bands: [0.0; SPECTRUM_BANDS],
             peaks: [0.0; SPECTRUM_BANDS],
+            last_sample_rate: 48_000,
             window,
         }
     }
 
+    pub fn max_freq_hz(&self) -> f32 {
+        ((self.last_sample_rate.max(8000) as f32) * 0.5).clamp(4000.0, 22_000.0)
+    }
+
+    /// Geometric center frequency (Hz) of spectrum band `b` in `0..SPECTRUM_BANDS`.
+    pub fn band_center_hz(&self, band: usize) -> f32 {
+        let b = band.min(SPECTRUM_BANDS - 1);
+        let log_min = Self::MIN_FREQ_HZ.ln();
+        let log_max = self.max_freq_hz().ln();
+        let t = (b as f32 + 0.5) / SPECTRUM_BANDS as f32;
+        (log_min + (log_max - log_min) * t).exp()
+    }
+
+    /// Normalized x fraction (0..1) on the logarithmic frequency axis for a given frequency in Hz.
+    pub fn freq_to_norm(&self, hz: f32) -> f32 {
+        let log_min = Self::MIN_FREQ_HZ.ln();
+        let log_max = self.max_freq_hz().ln();
+        ((hz.clamp(Self::MIN_FREQ_HZ, self.max_freq_hz()).ln() - log_min) / (log_max - log_min))
+            .clamp(0.0, 1.0)
+    }
+
+    /// Current band magnitude in dBFS across `-60..=0`.
+    pub fn band_db(&self, band: usize) -> f32 {
+        let v = self.bands[band.min(SPECTRUM_BANDS - 1)].clamp(0.0, 1.0);
+        Self::DB_FLOOR + v * (-Self::DB_FLOOR)
+    }
+
+    /// Current peak-hold magnitude in dBFS across `-60..=0`.
+    pub fn peak_db(&self, band: usize) -> f32 {
+        let v = self.peaks[band.min(SPECTRUM_BANDS - 1)].clamp(0.0, 1.0);
+        Self::DB_FLOOR + v * (-Self::DB_FLOOR)
+    }
+
     pub fn decay_only(&mut self) {
+        self.decay_only_with_motion(false);
+    }
+
+    pub fn decay_only_with_motion(&mut self, reduced_motion: bool) {
+        let band_decay = if reduced_motion { 0.90 } else { 0.85 };
+        let peak_step = if reduced_motion { 0.008 } else { 0.015 };
         for i in 0..SPECTRUM_BANDS {
-            self.bands[i] *= 0.85;
-            self.peaks[i] = (self.peaks[i] - 0.015).max(0.0);
+            self.bands[i] *= band_decay;
+            self.peaks[i] = (self.peaks[i] - peak_step).max(0.0);
         }
     }
 
     pub fn analyze(&mut self, samples: &[f32; VISUALIZER_FFT_SIZE], sample_rate: u32) {
+        self.analyze_with_motion(samples, sample_rate, false);
+    }
+
+    pub fn analyze_with_motion(
+        &mut self,
+        samples: &[f32; VISUALIZER_FFT_SIZE],
+        sample_rate: u32,
+        reduced_motion: bool,
+    ) {
+        self.last_sample_rate = sample_rate.max(8000);
         let n = VISUALIZER_FFT_SIZE;
         let mut re = vec![0.0f32; n];
         let mut im = vec![0.0f32; n];
@@ -677,14 +731,16 @@ impl SpectrumAnalyzer {
 
         fft_radix2(&mut re, &mut im);
 
-        let nyquist = (sample_rate.max(8000) as f32) * 0.5;
-        let min_freq = 24.0f32;
-        let max_freq = nyquist.clamp(4000.0, 22_000.0);
-        let log_min = min_freq.ln();
-        let log_max = max_freq.ln();
+        let log_min = Self::MIN_FREQ_HZ.ln();
+        let log_max = self.max_freq_hz().ln();
         let half_n = n / 2;
-        let bin_hz = (sample_rate.max(8000) as f32) / (n as f32);
-        let scale = 2.0 / (n as f32);
+        let bin_hz = (self.last_sample_rate as f32) / (n as f32);
+        // Hann window coherent gain compensation (~2x) so 0 dBFS sine reads ~0 dBFS
+        let scale = 4.0 / (n as f32);
+
+        let attack_new = if reduced_motion { 0.28 } else { 0.65 };
+        let release_new = if reduced_motion { 0.10 } else { 0.20 };
+        let peak_drop = if reduced_motion { 0.005 } else { 0.010 };
 
         for b in 0..SPECTRUM_BANDS {
             let f0 = (log_min + (log_max - log_min) * (b as f32 / SPECTRUM_BANDS as f32)).exp();
@@ -702,21 +758,21 @@ impl SpectrumAnalyzer {
                 }
             }
 
-            // Convert magnitude to normalized 0..1 bar height across -68 dB .. -2 dB
+            // Calibrated linear dBFS scale across -60 dBFS .. 0 dBFS (uniform 12 dB steps)
             let db = 20.0 * (max_mag.max(1e-6)).log10();
-            let norm = ((db + 68.0) / 66.0).clamp(0.0, 1.0);
+            let norm = ((db - Self::DB_FLOOR) / (-Self::DB_FLOOR)).clamp(0.0, 1.0);
 
             // Smooth attack / release ballistics
             if norm > self.bands[b] {
-                self.bands[b] = self.bands[b] * 0.35 + norm * 0.65;
+                self.bands[b] = self.bands[b] * (1.0 - attack_new) + norm * attack_new;
             } else {
-                self.bands[b] = self.bands[b] * 0.80 + norm * 0.20;
+                self.bands[b] = self.bands[b] * (1.0 - release_new) + norm * release_new;
             }
 
             if self.bands[b] > self.peaks[b] {
                 self.peaks[b] = self.bands[b];
             } else {
-                self.peaks[b] = (self.peaks[b] - 0.012).max(self.bands[b]);
+                self.peaks[b] = (self.peaks[b] - peak_drop).max(self.bands[b]);
             }
         }
     }

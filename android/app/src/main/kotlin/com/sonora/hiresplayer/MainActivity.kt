@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -38,6 +39,7 @@ private enum class MobileTab(val code: String, val label: String) {
   Lyrics("03", "LYRICS"),
   Dsp("04", "DSP/DSD"),
   MixEq("05", "MIX/EQ"),
+  Wrapped("06", "WRAPPED"),
 }
 
 class MainActivity : ComponentActivity() {
@@ -67,6 +69,67 @@ class MainActivity : ComponentActivity() {
       }
     }
   }
+
+  override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+    return when (keyCode) {
+      KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
+        if (event?.repeatCount == 0) {
+          SonoraPlaybackService.sendAction(this, SonoraPlaybackService.ACTION_TOGGLE)
+        }
+        true
+      }
+      KeyEvent.KEYCODE_MEDIA_PLAY -> {
+        if (event?.repeatCount == 0) {
+          SonoraNative.nativePlay()
+          SonoraPlaybackService.sendAction(this, SonoraPlaybackService.ACTION_REFRESH)
+        }
+        true
+      }
+      KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+        if (event?.repeatCount == 0) {
+          SonoraNative.nativePause()
+          SonoraPlaybackService.sendAction(this, SonoraPlaybackService.ACTION_REFRESH)
+        }
+        true
+      }
+      KeyEvent.KEYCODE_MEDIA_NEXT -> {
+        if (event?.repeatCount == 0) {
+          SonoraPlaybackService.sendAction(this, SonoraPlaybackService.ACTION_NEXT)
+        }
+        true
+      }
+      KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+        if (event?.repeatCount == 0) {
+          SonoraPlaybackService.sendAction(this, SonoraPlaybackService.ACTION_PREV)
+        }
+        true
+      }
+      KeyEvent.KEYCODE_MEDIA_STOP -> {
+        if (event?.repeatCount == 0) {
+          SonoraNative.nativeStop()
+          SonoraPlaybackService.sendAction(this, SonoraPlaybackService.ACTION_REFRESH)
+        }
+        true
+      }
+      KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+        val snap = SonoraJsonParser.parseSnapshot(SonoraNative.nativeGetStateJson())
+        if (snap.duration > 0.0) {
+          SonoraNative.nativeSeek((snap.position + 10.0).coerceIn(0.0, snap.duration))
+          SonoraPlaybackService.sendAction(this, SonoraPlaybackService.ACTION_REFRESH)
+        }
+        true
+      }
+      KeyEvent.KEYCODE_MEDIA_REWIND -> {
+        val snap = SonoraJsonParser.parseSnapshot(SonoraNative.nativeGetStateJson())
+        if (snap.duration > 0.0) {
+          SonoraNative.nativeSeek((snap.position - 10.0).coerceIn(0.0, snap.duration))
+          SonoraPlaybackService.sendAction(this, SonoraPlaybackService.ACTION_REFRESH)
+        }
+        true
+      }
+      else -> super.onKeyDown(keyCode, event)
+    }
+  }
 }
 
 @Composable
@@ -76,8 +139,15 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
   val coverBitmap by vm.coverBitmap.collectAsStateWithLifecycle()
   val toast by vm.toastMessage.collectAsStateWithLifecycle()
   val fetchingLyrics by vm.fetchingLyrics.collectAsStateWithLifecycle()
+  val wrappedState by vm.wrapped.collectAsStateWithLifecycle()
 
   var activeTab by remember { mutableStateOf(MobileTab.Playing) }
+
+  LaunchedEffect(state.wrappedEditionActive) {
+    if (!state.wrappedEditionActive && activeTab == MobileTab.Wrapped) {
+      activeTab = MobileTab.Playing
+    }
+  }
 
   val audioPicker = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -92,6 +162,22 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
   ) { uri ->
     if (uri != null) {
       vm.importLyricsUri(uri)
+    }
+  }
+
+  val wrappedExportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("application/json"),
+  ) { uri ->
+    if (uri != null) {
+      vm.exportWrappedToUri(uri)
+    }
+  }
+
+  val wrappedImportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) {
+      vm.importWrappedFromUri(uri)
     }
   }
 
@@ -211,13 +297,16 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
         }
 
         SwissHairline()
+        val visibleTabs = remember(state.wrappedEditionActive) {
+          MobileTab.entries.filter { it != MobileTab.Wrapped || state.wrappedEditionActive }
+        }
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(horizontal = 4.dp, vertical = 6.dp),
           horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
-          MobileTab.entries.forEach { tab ->
+          visibleTabs.forEach { tab ->
             val selected = activeTab == tab
             Column(
               horizontalAlignment = Alignment.CenterHorizontally,
@@ -236,16 +325,19 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
               Text(
                 text = tab.code,
                 fontFamily = TechnicalMono,
-                fontSize = 9.sp,
+                fontSize = 8.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (selected) Signal else InkMute,
+                softWrap = false,
+                maxLines = 1,
               )
               Text(
                 text = tab.label,
                 fontFamily = TechnicalMono,
-                fontSize = 9.5.sp,
+                fontSize = 8.5.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 color = if (selected) Ink else InkDim,
+                softWrap = false,
                 maxLines = 1,
               )
             }
@@ -321,6 +413,17 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
           onToggleMuteChannel = { vm.toggleChannelMute(it) },
           onToggleSoloChannel = { vm.toggleChannelSolo(it) },
           onResetMuteSolo = { vm.resetMuteSolo() },
+        )
+
+        MobileTab.Wrapped -> WrappedScreen(
+          wrapped = wrappedState,
+          onSelectPeriod = { vm.setWrappedPeriod(it) },
+          onSetSamplePreview = { vm.setWrappedSamplePreview(it) },
+          onTriggerSync = { vm.triggerWrappedSync(it) },
+          onToggleAutoSync = { vm.setWrappedAutoSync(!wrappedState.sync.autoSyncLan) },
+          onCreateTopPlaylist = { vm.createWrappedTopPlaylist() },
+          onExportJson = { wrappedExportLauncher.launch("sonora-wrapped-sync.json") },
+          onImportJson = { wrappedImportLauncher.launch(arrayOf("application/json", "*/*")) },
         )
       }
 

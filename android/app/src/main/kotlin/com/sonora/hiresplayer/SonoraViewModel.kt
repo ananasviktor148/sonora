@@ -42,7 +42,18 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   private val _fetchingLyrics = MutableStateFlow(false)
   val fetchingLyrics: StateFlow<Boolean> = _fetchingLyrics.asStateFlow()
 
+  private val _wrappedPeriod = MutableStateFlow(
+    when (java.util.Calendar.getInstance().get(java.util.Calendar.MONTH)) {
+      java.util.Calendar.DECEMBER, java.util.Calendar.JANUARY -> "year"
+      else -> "90d"
+    },
+  )
+  private val _wrappedSample = MutableStateFlow(false)
+  private val _wrapped = MutableStateFlow(WrappedUiState())
+  val wrapped: StateFlow<WrappedUiState> = _wrapped.asStateFlow()
+
   private var lastCoverRevision: Long = -1L
+  private var wrappedTickCounter: Int = 0
 
   init {
     SonoraNative.nativeInit(appContext.filesDir.absolutePath)
@@ -83,6 +94,7 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   fun refreshNow() {
     viewModelScope.launch(Dispatchers.Default) {
       refreshSnapshotInternal()
+      refreshWrappedInternal()
     }
   }
 
@@ -97,6 +109,17 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
       } else null
     }
+    wrappedTickCounter++
+    if (wrappedTickCounter % 3 == 0) {
+      refreshWrappedInternal()
+    }
+  }
+
+  private fun refreshWrappedInternal() {
+    val key = _wrappedPeriod.value
+    val sample = _wrappedSample.value
+    val raw = SonoraNative.nativeGetWrappedJson(key, sample)
+    _wrapped.value = SonoraWrappedJsonParser.parse(raw, key, sample)
   }
 
   private fun runEngineAction(refreshService: Boolean = false, block: () -> Unit) {
@@ -245,6 +268,77 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         showToast("ONLINE LYRICS LOOKUP FAILED")
       } finally {
         _fetchingLyrics.value = false
+      }
+    }
+  }
+
+  fun createWrappedTopPlaylist() {
+    runEngineAction {
+      SonoraNative.nativeCreateWrappedTopPlaylist(_wrappedPeriod.value)
+    }
+  }
+
+  fun setWrappedPeriod(periodKey: String) {
+    _wrappedPeriod.value = periodKey
+    viewModelScope.launch(Dispatchers.Default) {
+      refreshWrappedInternal()
+    }
+  }
+
+  fun setWrappedSamplePreview(enabled: Boolean) {
+    _wrappedSample.value = enabled
+    viewModelScope.launch(Dispatchers.Default) {
+      refreshWrappedInternal()
+    }
+  }
+
+  fun refreshWrappedNow() {
+    viewModelScope.launch(Dispatchers.Default) {
+      refreshWrappedInternal()
+    }
+  }
+
+  fun triggerWrappedSync(targetAddr: String = "") {
+    viewModelScope.launch(Dispatchers.IO) {
+      SonoraNative.nativeTriggerWrappedSync(targetAddr.trim())
+      refreshWrappedInternal()
+      delay(900L)
+      refreshWrappedInternal()
+    }
+  }
+
+  fun setWrappedAutoSync(enabled: Boolean) {
+    viewModelScope.launch(Dispatchers.Default) {
+      SonoraNative.nativeSetWrappedAutoSync(enabled)
+      refreshWrappedInternal()
+    }
+  }
+
+  fun exportWrappedToUri(uri: Uri) {
+    viewModelScope.launch(Dispatchers.IO) {
+      try {
+        val json = SonoraNative.nativeExportWrappedSyncJson()
+        appContext.contentResolver.openOutputStream(uri)?.use { out ->
+          out.write(json.toByteArray(Charsets.UTF_8))
+        }
+        showToast("EXPORTED WRAPPED SYNC ARCHIVE")
+      } catch (e: Exception) {
+        showToast("EXPORT FAILED · ${e.message}")
+      }
+    }
+  }
+
+  fun importWrappedFromUri(uri: Uri) {
+    viewModelScope.launch(Dispatchers.IO) {
+      try {
+        val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@launch
+        val text = decodeTextAuto(bytes)
+        val msg = SonoraNative.nativeImportWrappedSyncJson(text)
+        _wrappedSample.value = false
+        refreshWrappedInternal()
+        showToast(msg)
+      } catch (e: Exception) {
+        showToast("SYNC IMPORT FAILED · ${e.message}")
       }
     }
   }
