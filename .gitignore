@@ -4,6 +4,7 @@
 
 # Android Gradle build outputs, caches, and machine-local SDK/signing secrets
 /android/.gradle/
+/android/.kotlin/
 /android/local.properties
 /android/build/
 /android/app/build/

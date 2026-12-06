@@ -2,7 +2,7 @@
 
 mod app;
 
-use sonora_core::{audio, config, hotkeys, lyrics, playlists, wrapped};
+use sonora_core::{audio, config, hotkeys, lyrics, playlists, plugins};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,6 +23,7 @@ fn main() -> eframe::Result {
             .with_inner_size([1380.0, 860.0])
             .with_min_inner_size([720.0, 560.0])
             .with_decorations(false)
+            .with_taskbar(true)
             .with_resizable(true)
             .with_drag_and_drop(true)
             .with_icon(Arc::new(icon))

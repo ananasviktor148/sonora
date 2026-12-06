@@ -83,6 +83,7 @@ pub fn output_soft_clip(x: f32, soft_clip: bool) -> f32 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_signal_path_str(
     props: &StreamProperties,
     output_rate: u32,
@@ -91,6 +92,7 @@ pub fn build_signal_path_str(
     fmt_str: &str,
     config: &AppConfig,
     auto_vol: &AutoVolumeStatus,
+    active_dsp_plugins: &[String],
 ) -> SignalPath {
     let mut stages = Vec::new();
 
@@ -202,6 +204,17 @@ pub fn build_signal_path_str(
         });
     }
 
+    // Stage 4.5: Custom DSP Plugins
+    if !props.is_dop {
+        for plugin_name in active_dsp_plugins {
+            stages.push(SignalPathStage {
+                title: "DSP Plugin".into(),
+                detail: format!("{} · 64-bit Insert", plugin_name),
+                lossless: false,
+            });
+        }
+    }
+
     // Stage 5: Multi-Channel Router / Downmix
     if !props.is_dop
         && (output_channels != props.channels
@@ -289,6 +302,7 @@ pub fn build_signal_path_str(
             && output_rate == props.source_sample_rate
             && output_channels == props.channels
             && !config.eq.enabled
+            && active_dsp_plugins.is_empty()
             && config.headroom_db.abs() < 0.01
             && auto_vol_unity);
 
@@ -320,6 +334,7 @@ mod desktop {
     use crate::audio::dsp::{ChannelMuteSolo, MultiChannelRouter, StreamingUpsampler, TenBandEq};
     use crate::audio::ringbuf::{AudioRingBuffer, VisualizerTap};
     use crate::config::{AppConfig, AutoVolumeMode, DownmixMode};
+    use crate::plugins::PluginDspChain;
 
     #[derive(Debug, Clone)]
     pub enum AudioCommand {
@@ -341,6 +356,7 @@ mod desktop {
             gain_db: f32,
             status: AutoVolumeStatus,
         },
+        ReloadPlugins,
         RefreshDevices,
     }
 
@@ -905,6 +921,7 @@ struct ActivePipeline {
     props: StreamProperties,
     upsampler: Option<StreamingUpsampler>,
     eq: TenBandEq,
+    plugin_chain: PluginDspChain,
     router: MultiChannelRouter,
     ring: Arc<AudioRingBuffer>,
     _stream: cpal::Stream,
@@ -1050,11 +1067,16 @@ fn audio_worker_loop(
                         continue;
                     }
 
-                    // 4. Optional 10-band 64-bit EQ (bypassed in DoP mode)
+                    // 4. Optional 10-band 64-bit EQ + Custom DSP Plugin Chain (bypassed in DoP mode)
                     if !pipe.props.is_dop {
                         pipe.eq
                             .update(pipe.output_rate, processed.len(), &config.eq);
                         pipe.eq.process_in_place(&mut processed, &config.eq);
+                        pipe.plugin_chain.process_in_place(
+                            &mut processed,
+                            pipe.output_rate,
+                            &config.plugins,
+                        );
                     }
 
                     // 5. Multi-channel routing / ITU-R BS.775 downmix / Crossfeed / Headroom
@@ -1081,6 +1103,11 @@ fn audio_worker_loop(
                             if tail.first().map(|c| !c.is_empty()).unwrap_or(false) {
                                 if !pipe.props.is_dop {
                                     pipe.eq.process_in_place(&mut tail, &config.eq);
+                                    pipe.plugin_chain.process_in_place(
+                                        &mut tail,
+                                        pipe.output_rate,
+                                        &config.plugins,
+                                    );
                                 }
                                 let interleaved = pipe.router.mix_to_interleaved(
                                     &tail,
@@ -1206,6 +1233,7 @@ fn handle_command(
                     up.reset();
                 }
                 pipe.eq.reset();
+                pipe.plugin_chain.reset();
                 pipe.router.reset();
                 pipe.seek_base_secs = clamped;
                 ctrl.played_frames.store(0, Ordering::SeqCst);
@@ -1257,6 +1285,7 @@ fn handle_command(
                     pipe.sample_format,
                     config,
                     &av_status,
+                    &pipe.plugin_chain.active_names(),
                 );
             }
         }
@@ -1291,6 +1320,7 @@ fn handle_command(
                     pipe.sample_format,
                     config,
                     &status,
+                    &pipe.plugin_chain.active_names(),
                 );
             }
         }
@@ -1310,7 +1340,7 @@ fn handle_command(
                     .store(1.0_f32.to_bits(), Ordering::Relaxed);
             }
 
-            if let Some(ref pipe) = pipeline {
+            if let Some(ref mut pipe) = pipeline {
                 if needs_reopen {
                     let path = pipe.path.clone();
                     let was_playing = ctrl.playing.load(Ordering::Relaxed);
@@ -1344,6 +1374,7 @@ fn handle_command(
                                 new_pipe.sample_format,
                                 config,
                                 &av,
+                                &new_pipe.plugin_chain.active_names(),
                             );
                         }
                         let mut s = shared.write();
@@ -1352,7 +1383,12 @@ fn handle_command(
                         *pipeline = Some(new_pipe);
                     }
                 } else {
-                    // Refresh signal path description dynamically for EQ / headroom / auto-volume changes
+                    pipe.plugin_chain.sync_if_needed(
+                        &config.plugins,
+                        pipe.output_rate,
+                        pipe.props.channels,
+                    );
+                    // Refresh signal path description dynamically for EQ / plugins / headroom / auto-volume changes
                     let mut s = shared.write();
                     if config.auto_volume.mode == AutoVolumeMode::Off {
                         s.status.auto_volume = AutoVolumeStatus::default();
@@ -1366,8 +1402,31 @@ fn handle_command(
                         pipe.sample_format,
                         config,
                         &av,
+                        &pipe.plugin_chain.active_names(),
                     );
                 }
+            }
+        }
+
+        AudioCommand::ReloadPlugins => {
+            if let Some(ref mut pipe) = pipeline {
+                pipe.plugin_chain.reload_from_disk(
+                    &config.plugins,
+                    pipe.output_rate,
+                    pipe.props.channels,
+                );
+                let mut s = shared.write();
+                let av = s.status.auto_volume.clone();
+                s.status.signal_path = build_signal_path(
+                    &pipe.props,
+                    pipe.output_rate,
+                    pipe.output_channels,
+                    &pipe.device_name,
+                    pipe.sample_format,
+                    config,
+                    &av,
+                    &pipe.plugin_chain.active_names(),
+                );
             }
         }
 
@@ -1471,6 +1530,9 @@ fn open_and_start_pipeline(
         },
     };
 
+    let mut plugin_chain = PluginDspChain::new(AppConfig::plugins_dir());
+    plugin_chain.reload_from_disk(&config.plugins, output_rate, props.channels);
+
     let signal_path = build_signal_path(
         &props,
         output_rate,
@@ -1479,6 +1541,7 @@ fn open_and_start_pipeline(
         chosen.sample_format,
         config,
         &initial_av,
+        &plugin_chain.active_names(),
     );
 
     let upsampled = !props.is_dop && output_rate > props.decoded_sample_rate;
@@ -1528,6 +1591,7 @@ fn open_and_start_pipeline(
         props,
         upsampler,
         eq,
+        plugin_chain,
         router: MultiChannelRouter::new(),
         ring,
         _stream: stream,
@@ -1543,6 +1607,7 @@ fn open_and_start_pipeline(
     Ok((pipe, track_info, status))
 }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_signal_path(
         props: &StreamProperties,
         output_rate: u32,
@@ -1551,6 +1616,7 @@ fn open_and_start_pipeline(
         sample_format: SampleFormat,
         config: &AppConfig,
         auto_vol: &AutoVolumeStatus,
+        active_dsp_plugins: &[String],
     ) -> SignalPath {
         let fmt_str = match sample_format {
             SampleFormat::F32 => "32-bit float",
@@ -1566,6 +1632,7 @@ fn open_and_start_pipeline(
             fmt_str,
             config,
             auto_vol,
+            active_dsp_plugins,
         )
     }
 }

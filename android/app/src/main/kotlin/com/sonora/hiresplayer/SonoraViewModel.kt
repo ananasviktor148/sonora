@@ -42,18 +42,10 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   private val _fetchingLyrics = MutableStateFlow(false)
   val fetchingLyrics: StateFlow<Boolean> = _fetchingLyrics.asStateFlow()
 
-  private val _wrappedPeriod = MutableStateFlow(
-    when (java.util.Calendar.getInstance().get(java.util.Calendar.MONTH)) {
-      java.util.Calendar.DECEMBER, java.util.Calendar.JANUARY -> "year"
-      else -> "90d"
-    },
-  )
-  private val _wrappedSample = MutableStateFlow(false)
-  private val _wrapped = MutableStateFlow(WrappedUiState())
-  val wrapped: StateFlow<WrappedUiState> = _wrapped.asStateFlow()
+  private val _plugins = MutableStateFlow(PluginsSnapshotUi())
+  val plugins: StateFlow<PluginsSnapshotUi> = _plugins.asStateFlow()
 
   private var lastCoverRevision: Long = -1L
-  private var wrappedTickCounter: Int = 0
 
   init {
     SonoraNative.nativeInit(appContext.filesDir.absolutePath)
@@ -65,6 +57,7 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   private fun startPollingLoops() {
     // State snapshot loop (~5 Hz playing, ~2 Hz idle)
     viewModelScope.launch(Dispatchers.Default) {
+      refreshPluginsInternal()
       while (true) {
         refreshSnapshotInternal()
         delay(if (_state.value.isPlaying) 180L else 450L)
@@ -94,8 +87,12 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   fun refreshNow() {
     viewModelScope.launch(Dispatchers.Default) {
       refreshSnapshotInternal()
-      refreshWrappedInternal()
+      refreshPluginsInternal()
     }
+  }
+
+  private fun refreshPluginsInternal() {
+    _plugins.value = SonoraPluginsJsonParser.parse(SonoraNative.nativeGetPluginsJson())
   }
 
   private fun refreshSnapshotInternal() {
@@ -109,17 +106,6 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
       } else null
     }
-    wrappedTickCounter++
-    if (wrappedTickCounter % 3 == 0) {
-      refreshWrappedInternal()
-    }
-  }
-
-  private fun refreshWrappedInternal() {
-    val key = _wrappedPeriod.value
-    val sample = _wrappedSample.value
-    val raw = SonoraNative.nativeGetWrappedJson(key, sample)
-    _wrapped.value = SonoraWrappedJsonParser.parse(raw, key, sample)
   }
 
   private fun runEngineAction(refreshService: Boolean = false, block: () -> Unit) {
@@ -272,74 +258,66 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun createWrappedTopPlaylist() {
+  fun reloadPlugins() {
     runEngineAction {
-      SonoraNative.nativeCreateWrappedTopPlaylist(_wrappedPeriod.value)
+      SonoraNative.nativeReloadPlugins()
+      refreshPluginsInternal()
     }
   }
 
-  fun setWrappedPeriod(periodKey: String) {
-    _wrappedPeriod.value = periodKey
-    viewModelScope.launch(Dispatchers.Default) {
-      refreshWrappedInternal()
+  fun installStarterPlugins() {
+    runEngineAction {
+      SonoraNative.nativeInstallStarterPlugins()
+      refreshPluginsInternal()
     }
   }
 
-  fun setWrappedSamplePreview(enabled: Boolean) {
-    _wrappedSample.value = enabled
-    viewModelScope.launch(Dispatchers.Default) {
-      refreshWrappedInternal()
-    }
-  }
-
-  fun refreshWrappedNow() {
-    viewModelScope.launch(Dispatchers.Default) {
-      refreshWrappedInternal()
-    }
-  }
-
-  fun triggerWrappedSync(targetAddr: String = "") {
-    viewModelScope.launch(Dispatchers.IO) {
-      SonoraNative.nativeTriggerWrappedSync(targetAddr.trim())
-      refreshWrappedInternal()
-      delay(900L)
-      refreshWrappedInternal()
-    }
-  }
-
-  fun setWrappedAutoSync(enabled: Boolean) {
-    viewModelScope.launch(Dispatchers.Default) {
-      SonoraNative.nativeSetWrappedAutoSync(enabled)
-      refreshWrappedInternal()
-    }
-  }
-
-  fun exportWrappedToUri(uri: Uri) {
-    viewModelScope.launch(Dispatchers.IO) {
-      try {
-        val json = SonoraNative.nativeExportWrappedSyncJson()
-        appContext.contentResolver.openOutputStream(uri)?.use { out ->
-          out.write(json.toByteArray(Charsets.UTF_8))
-        }
-        showToast("EXPORTED WRAPPED SYNC ARCHIVE")
-      } catch (e: Exception) {
-        showToast("EXPORT FAILED · ${e.message}")
-      }
-    }
-  }
-
-  fun importWrappedFromUri(uri: Uri) {
+  fun importPluginFromUri(uri: Uri) {
     viewModelScope.launch(Dispatchers.IO) {
       try {
         val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@launch
         val text = decodeTextAuto(bytes)
-        val msg = SonoraNative.nativeImportWrappedSyncJson(text)
-        _wrappedSample.value = false
-        refreshWrappedInternal()
+        val msg = SonoraNative.nativeImportPluginJson(text)
+        refreshPluginsInternal()
         showToast(msg)
       } catch (e: Exception) {
-        showToast("SYNC IMPORT FAILED · ${e.message}")
+        showToast("PLUGIN IMPORT FAILED · ${e.message}")
       }
+    }
+  }
+
+  fun setPluginEnabled(pluginId: String, enabled: Boolean) {
+    runEngineAction {
+      SonoraNative.nativeSetPluginEnabled(pluginId, enabled)
+      refreshPluginsInternal()
+    }
+  }
+
+  fun setPluginParam(pluginId: String, paramId: String, value: Float) {
+    viewModelScope.launch(Dispatchers.Default) {
+      SonoraNative.nativeSetPluginParam(pluginId, paramId, value)
+      refreshPluginsInternal()
+    }
+  }
+
+  fun movePlugin(pluginId: String, direction: Int) {
+    runEngineAction {
+      SonoraNative.nativeMovePlugin(pluginId, direction)
+      refreshPluginsInternal()
+    }
+  }
+
+  fun resetPluginParams(pluginId: String) {
+    runEngineAction {
+      SonoraNative.nativeResetPluginParams(pluginId)
+      refreshPluginsInternal()
+    }
+  }
+
+  fun deletePlugin(pluginId: String) {
+    runEngineAction {
+      SonoraNative.nativeDeletePlugin(pluginId)
+      refreshPluginsInternal()
     }
   }
 

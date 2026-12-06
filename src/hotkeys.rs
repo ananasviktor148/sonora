@@ -68,7 +68,7 @@ pub enum HotkeyAction {
     TabUpsampler,
     TabMultiChannel,
     TabEqualizer,
-    TabWrapped,
+    TabPlugins,
     ShowHotkeys,
 }
 
@@ -98,7 +98,7 @@ impl HotkeyAction {
         Self::TabUpsampler,
         Self::TabMultiChannel,
         Self::TabEqualizer,
-        Self::TabWrapped,
+        Self::TabPlugins,
         Self::ShowHotkeys,
     ];
 
@@ -130,7 +130,7 @@ impl HotkeyAction {
             | Self::TabUpsampler
             | Self::TabMultiChannel
             | Self::TabEqualizer
-            | Self::TabWrapped
+            | Self::TabPlugins
             | Self::ShowHotkeys => HotkeyCategory::Navigation,
         }
     }
@@ -161,7 +161,7 @@ impl HotkeyAction {
             Self::TabUpsampler => "Tab 02 · Upsampler & DSD",
             Self::TabMultiChannel => "Tab 03 · Multi-Channel",
             Self::TabEqualizer => "Tab 04 · Equalizer",
-            Self::TabWrapped => "Tab 05 · Wrapped",
+            Self::TabPlugins => "Tab 05 · Plugins",
             Self::ShowHotkeys => "Hotkeys Settings",
         }
     }
@@ -646,7 +646,27 @@ pub struct HotkeyConfig {
     /// Display a compact status toast when toggling modes via hotkeys.
     pub show_toast_on_hotkey: bool,
     /// Per-action local and global bindings.
+    #[serde(deserialize_with = "deserialize_bindings_tolerant")]
     pub bindings: BTreeMap<HotkeyAction, HotkeyBinding>,
+}
+
+fn deserialize_bindings_tolerant<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<HotkeyAction, HotkeyBinding>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: BTreeMap<String, serde_json::Value> = serde::Deserialize::deserialize(deserializer)?;
+    let mut out = BTreeMap::new();
+    for (k, v) in raw {
+        if let (Ok(action), Ok(binding)) = (
+            serde_json::from_value::<HotkeyAction>(serde_json::Value::String(k)),
+            serde_json::from_value::<HotkeyBinding>(v),
+        ) {
+            out.insert(action, binding);
+        }
+    }
+    Ok(out)
 }
 
 impl Default for HotkeyConfig {
@@ -841,7 +861,7 @@ impl HotkeyConfig {
             },
         );
         map.insert(
-            TabWrapped,
+            TabPlugins,
             HotkeyBinding {
                 local: Some(HotkeyCombo::plain(Num5)),
                 global: None,
@@ -1426,6 +1446,28 @@ mod tests {
         assert_eq!(
             loaded.binding(HotkeyAction::ShowHotkeys).local,
             Some(HotkeyCombo::plain(HotkeyCode::F1))
+        );
+    }
+
+    #[test]
+    fn hotkey_config_ignores_retired_tab_wrapped_action() {
+        let legacy_json = r#"{
+            "global_enabled": false,
+            "media_keys_enabled": true,
+            "show_toast_on_hotkey": true,
+            "bindings": {
+                "PlayPause": { "local": { "ctrl": false, "alt": false, "shift": false, "key": "K" }, "global": null },
+                "TabWrapped": { "local": { "ctrl": false, "alt": false, "shift": false, "key": "Num5" }, "global": null }
+            }
+        }"#;
+        let mut loaded: HotkeyConfig =
+            serde_json::from_str(legacy_json).expect("deserialize legacy config");
+        loaded.ensure_all_actions_present();
+
+        assert!(!loaded.global_enabled);
+        assert_eq!(
+            loaded.binding(HotkeyAction::PlayPause).local,
+            Some(HotkeyCombo::plain(HotkeyCode::K))
         );
     }
 

@@ -228,7 +228,6 @@ data class SonoraState(
   val lyrics: LyricsUi? = null,
   val lyricsOffsetMs: Long = 0L,
   val coverRevision: Long = 0L,
-  val wrappedEditionActive: Boolean = false,
   val errorMessage: String? = null,
   val toast: String? = null,
 ) {
@@ -397,7 +396,6 @@ object SonoraJsonParser {
         lyrics = lyrics,
         lyricsOffsetMs = root.optLong("lyrics_offset_ms", 0L),
         coverRevision = root.optLong("cover_revision", 0L),
-        wrappedEditionActive = root.optBoolean("wrapped_edition_active", false),
         errorMessage = if (root.isNull("error_message")) null else root.optString("error_message"),
         toast = if (root.isNull("toast")) null else root.optString("toast"),
       )
@@ -481,347 +479,103 @@ fun formatRate(rate: Int): String = when {
   else -> "—"
 }
 
-fun formatDurationEditorial(seconds: Double): String {
-  if (!seconds.isFinite() || seconds <= 0.0) return "0m"
-  val totalMins = (seconds / 60.0).roundToInt().coerceAtLeast(0)
-  val hrs = totalMins / 60
-  val mins = totalMins % 60
-  return when {
-    hrs > 0 -> "${hrs}h ${String.format("%02d", mins)}m"
-    totalMins > 0 -> "${totalMins}m"
-    else -> "${seconds.roundToInt().coerceAtLeast(0)}s"
-  }
-}
+// ── Custom Plugins UI Models & Parser ────────────────────────────────────────
 
-// ── Sonora Wrapped Models & JSON Parser ──────────────────────────────────────
-
-data class RankedTrackUi(
-  val rank: Int,
-  val title: String,
-  val artist: String,
-  val album: String,
-  val specBadge: String,
-  val playCount: Int,
-  val seconds: Double,
-  val sharePct: Float,
-  val fileHint: String,
+data class PluginParamUi(
+  val id: String,
+  val label: String,
+  val unit: String,
+  val min: Float,
+  val max: Float,
+  val default: Float,
+  val step: Float,
+  val value: Float,
 )
 
-data class RankedArtistUi(
-  val rank: Int,
+data class PluginEntryUi(
+  val id: String,
   val name: String,
-  val playCount: Int,
-  val seconds: Double,
-  val sharePct: Float,
-  val distinctTracks: Int,
-  val topTrack: String,
+  val version: String,
+  val author: String,
+  val description: String,
+  val kindBadge: String,
+  val enabled: Boolean,
+  val error: String?,
+  val capabilitiesSummary: String,
+  val parameters: List<PluginParamUi>,
 )
 
-data class RankedAlbumUi(
-  val rank: Int,
-  val title: String,
-  val artist: String,
-  val seconds: Double,
-  val sharePct: Float,
-  val distinctTracks: Int,
+data class PluginsSnapshotUi(
+  val pluginsDir: String = "",
+  val activeDspCount: Int = 0,
+  val activeExtCount: Int = 0,
+  val plugins: List<PluginEntryUi> = emptyList(),
+  val hookLogs: List<String> = emptyList(),
 )
 
-data class FidelityBreakdownUi(
-  val dsdSecs: Double = 0.0,
-  val hiresLosslessSecs: Double = 0.0,
-  val cdLosslessSecs: Double = 0.0,
-  val standardLossySecs: Double = 0.0,
-  val dsdPct: Float = 0f,
-  val hiresPct: Float = 0f,
-  val cdPct: Float = 0f,
-  val lossyPct: Float = 0f,
-  val losslessTotalPct: Float = 0f,
-  val peakSourceSpec: String = "PCM",
-  val peakOutputRateHz: Int = 48_000,
-  val peakOutputLabel: String = "48 kHz",
-  val bitPerfectPct: Float = 0f,
-  val upsampledPct: Float = 0f,
-  val eqActivePct: Float = 0f,
-  val primaryDac: String = "Android AudioTrack",
-)
-
-data class DeviceContributionUi(
-  val deviceId: String,
-  val deviceName: String,
-  val platform: String,
-  val seconds: Double,
-  val eventCount: Int,
-)
-
-data class RecentSessionRowUi(
-  val dateTime: String,
-  val title: String,
-  val artist: String,
-  val platform: String,
-  val specBadge: String,
-  val durationSecs: Double,
-)
-
-data class WrappedReportUi(
-  val periodKey: String = "year",
-  val periodLabel: String = "ARCHIVE",
-  val isSample: Boolean = false,
-  val totalSeconds: Double = 0.0,
-  val totalSessions: Int = 0,
-  val qualifyingPlays: Int = 0,
-  val uniqueTracks: Int = 0,
-  val uniqueArtists: Int = 0,
-  val uniqueAlbums: Int = 0,
-  val activeDays: Int = 0,
-  val longestStreakDays: Int = 0,
-  val hourlySeconds: List<Double> = List(24) { 0.0 },
-  val peakHour: Int = 0,
-  val chronologyTag: String = "NO SIGNAL RECORDED",
-  val peakWeekdayLabel: String = "—",
-  val topTracks: List<RankedTrackUi> = emptyList(),
-  val topArtists: List<RankedArtistUi> = emptyList(),
-  val topAlbums: List<RankedAlbumUi> = emptyList(),
-  val fidelity: FidelityBreakdownUi = FidelityBreakdownUi(),
-  val devicesMerged: List<DeviceContributionUi> = emptyList(),
-  val recentSessions: List<RecentSessionRowUi> = emptyList(),
-  val archetypeCode: String = "STANDBY",
-  val archetypeTitle: String = "Awaiting Session Data",
-  val archetypeNote: String = "Play tracks for 10+ seconds to log local listening history.",
-)
-
-data class DiscoveredPeerUi(
-  val deviceId: String,
-  val deviceName: String,
-  val platform: String,
-  val addr: String,
-  val eventCount: Int,
-)
-
-data class WrappedSyncStatusUi(
-  val localDeviceName: String = "Sonora Android",
-  val lanEndpoint: String? = null,
-  val totalStoredEvents: Int = 0,
-  val autoSyncLan: Boolean = true,
-  val discoveredPeers: List<DiscoveredPeerUi> = emptyList(),
-  val knownPeers: List<String> = emptyList(),
-  val lastSyncMessage: String? = null,
-  val syncInProgress: Boolean = false,
-)
-
-data class WrappedEditionWindowUi(
-  val isActive: Boolean = false,
-  val editionCode: String = "",
-  val windowBadge: String = "",
-  val closesDate: String = "",
-  val daysRemaining: Int = 0,
-  val nextReleaseDate: String = "",
-  val daysUntilNext: Long = 0L,
-)
-
-data class WrappedUiState(
-  val periodKey: String = "90d",
-  val includeSample: Boolean = false,
-  val edition: WrappedEditionWindowUi = WrappedEditionWindowUi(),
-  val report: WrappedReportUi = WrappedReportUi(),
-  val sync: WrappedSyncStatusUi = WrappedSyncStatusUi(),
-)
-
-object SonoraWrappedJsonParser {
-  fun parse(json: String, periodKey: String, includeSample: Boolean): WrappedUiState {
+object SonoraPluginsJsonParser {
+  fun parse(raw: String): PluginsSnapshotUi {
     return try {
-      val root = JSONObject(json)
-      val ed = root.optJSONObject("edition")
-      val edition = if (ed != null) {
-        WrappedEditionWindowUi(
-          isActive = ed.optBoolean("is_active", false),
-          editionCode = ed.optString("edition_code"),
-          windowBadge = ed.optString("window_badge"),
-          closesDate = ed.optString("closes_date"),
-          daysRemaining = ed.optInt("days_remaining", 0),
-          nextReleaseDate = ed.optString("next_release_date"),
-          daysUntilNext = ed.optLong("days_until_next", 0L),
-        )
-      } else WrappedEditionWindowUi()
-      val r = root.optJSONObject("report") ?: return WrappedUiState(periodKey, includeSample, edition)
-      val s = root.optJSONObject("sync") ?: JSONObject()
-
-      val hoursArr = r.optJSONArray("hourly_seconds")
-      val hours = List(24) { idx -> hoursArr?.optDouble(idx, 0.0) ?: 0.0 }
-
-      val tracksArr = r.optJSONArray("top_tracks") ?: JSONArray()
-      val topTracks = buildList {
-        for (i in 0 until tracksArr.length()) {
-          val o = tracksArr.optJSONObject(i) ?: continue
+      val root = JSONObject(raw)
+      val arr = root.optJSONArray("plugins") ?: JSONArray()
+      val list = buildList {
+        for (i in 0 until arr.length()) {
+          val o = arr.optJSONObject(i) ?: continue
+          val pArr = o.optJSONArray("parameters") ?: JSONArray()
+          val params = buildList {
+            for (j in 0 until pArr.length()) {
+              val po = pArr.optJSONObject(j) ?: continue
+              add(
+                PluginParamUi(
+                  id = po.optString("id"),
+                  label = po.optString("label"),
+                  unit = po.optString("unit"),
+                  min = po.optDouble("min", 0.0).toFloat(),
+                  max = po.optDouble("max", 100.0).toFloat(),
+                  default = po.optDouble("default", 50.0).toFloat(),
+                  step = po.optDouble("step", 1.0).toFloat(),
+                  value = po.optDouble("value", 50.0).toFloat(),
+                ),
+              )
+            }
+          }
+          val kindRaw = o.optString("kind", "dsp")
+          val badge = when (kindRaw) {
+            "extension" -> "EXT"
+            "hybrid" -> "DSP + EXT"
+            else -> "DSP"
+          }
           add(
-            RankedTrackUi(
-              rank = o.optInt("rank", i + 1),
-              title = o.optString("title"),
-              artist = o.optString("artist"),
-              album = o.optString("album"),
-              specBadge = o.optString("spec_badge"),
-              playCount = o.optInt("play_count", 1),
-              seconds = o.optDouble("seconds", 0.0),
-              sharePct = o.optDouble("share_pct", 0.0).toFloat(),
-              fileHint = o.optString("file_hint"),
-            ),
-          )
-        }
-      }
-
-      val artistsArr = r.optJSONArray("top_artists") ?: JSONArray()
-      val topArtists = buildList {
-        for (i in 0 until artistsArr.length()) {
-          val o = artistsArr.optJSONObject(i) ?: continue
-          add(
-            RankedArtistUi(
-              rank = o.optInt("rank", i + 1),
+            PluginEntryUi(
+              id = o.optString("id"),
               name = o.optString("name"),
-              playCount = o.optInt("play_count", 1),
-              seconds = o.optDouble("seconds", 0.0),
-              sharePct = o.optDouble("share_pct", 0.0).toFloat(),
-              distinctTracks = o.optInt("distinct_tracks", 1),
-              topTrack = o.optString("top_track"),
+              version = o.optString("version", "1.0.0"),
+              author = o.optString("author"),
+              description = o.optString("description"),
+              kindBadge = badge,
+              enabled = o.optBoolean("enabled", false),
+              error = if (o.isNull("error")) null else o.optString("error"),
+              capabilitiesSummary = o.optString("capabilities_summary"),
+              parameters = params,
             ),
           )
         }
       }
-
-      val albumsArr = r.optJSONArray("top_albums") ?: JSONArray()
-      val topAlbums = buildList {
-        for (i in 0 until albumsArr.length()) {
-          val o = albumsArr.optJSONObject(i) ?: continue
-          add(
-            RankedAlbumUi(
-              rank = o.optInt("rank", i + 1),
-              title = o.optString("title"),
-              artist = o.optString("artist"),
-              seconds = o.optDouble("seconds", 0.0),
-              sharePct = o.optDouble("share_pct", 0.0).toFloat(),
-              distinctTracks = o.optInt("distinct_tracks", 1),
-            ),
-          )
+      val logsArr = root.optJSONArray("hook_logs") ?: JSONArray()
+      val logs = buildList {
+        for (i in 0 until logsArr.length()) {
+          logsArr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
         }
       }
-
-      val fidObj = r.optJSONObject("fidelity") ?: JSONObject()
-      val fidelity = FidelityBreakdownUi(
-        dsdSecs = fidObj.optDouble("dsd_secs", 0.0),
-        hiresLosslessSecs = fidObj.optDouble("hires_lossless_secs", 0.0),
-        cdLosslessSecs = fidObj.optDouble("cd_lossless_secs", 0.0),
-        standardLossySecs = fidObj.optDouble("standard_lossy_secs", 0.0),
-        dsdPct = fidObj.optDouble("dsd_pct", 0.0).toFloat(),
-        hiresPct = fidObj.optDouble("hires_pct", 0.0).toFloat(),
-        cdPct = fidObj.optDouble("cd_pct", 0.0).toFloat(),
-        lossyPct = fidObj.optDouble("lossy_pct", 0.0).toFloat(),
-        losslessTotalPct = fidObj.optDouble("lossless_total_pct", 0.0).toFloat(),
-        peakSourceSpec = fidObj.optString("peak_source_spec", "PCM"),
-        peakOutputRateHz = fidObj.optInt("peak_output_rate_hz", 48_000),
-        peakOutputLabel = fidObj.optString("peak_output_label", "48 kHz"),
-        bitPerfectPct = fidObj.optDouble("bit_perfect_pct", 0.0).toFloat(),
-        upsampledPct = fidObj.optDouble("upsampled_pct", 0.0).toFloat(),
-        eqActivePct = fidObj.optDouble("eq_active_pct", 0.0).toFloat(),
-        primaryDac = fidObj.optString("primary_dac", "Android AudioTrack"),
-      )
-
-      val devArr = r.optJSONArray("devices_merged") ?: JSONArray()
-      val devices = buildList {
-        for (i in 0 until devArr.length()) {
-          val o = devArr.optJSONObject(i) ?: continue
-          add(
-            DeviceContributionUi(
-              deviceId = o.optString("device_id"),
-              deviceName = o.optString("device_name"),
-              platform = o.optString("platform"),
-              seconds = o.optDouble("seconds", 0.0),
-              eventCount = o.optInt("event_count", 0),
-            ),
-          )
-        }
-      }
-
-      val recArr = r.optJSONArray("recent_sessions") ?: JSONArray()
-      val recent = buildList {
-        for (i in 0 until recArr.length()) {
-          val o = recArr.optJSONObject(i) ?: continue
-          add(
-            RecentSessionRowUi(
-              dateTime = o.optString("date_time"),
-              title = o.optString("title"),
-              artist = o.optString("artist"),
-              platform = o.optString("platform"),
-              specBadge = o.optString("spec_badge"),
-              durationSecs = o.optDouble("duration_secs", 0.0),
-            ),
-          )
-        }
-      }
-
-      val peersArr = s.optJSONArray("discovered_peers") ?: JSONArray()
-      val peers = buildList {
-        for (i in 0 until peersArr.length()) {
-          val o = peersArr.optJSONObject(i) ?: continue
-          add(
-            DiscoveredPeerUi(
-              deviceId = o.optString("device_id"),
-              deviceName = o.optString("device_name"),
-              platform = o.optString("platform"),
-              addr = o.optString("addr"),
-              eventCount = o.optInt("event_count", 0),
-            ),
-          )
-        }
-      }
-
-      val knownArr = s.optJSONArray("known_peers") ?: JSONArray()
-      val known = buildList {
-        for (i in 0 until knownArr.length()) {
-          knownArr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
-        }
-      }
-
-      WrappedUiState(
-        periodKey = periodKey,
-        includeSample = includeSample,
-        edition = edition,
-        report = WrappedReportUi(
-          periodKey = r.optString("period_key", periodKey),
-          periodLabel = r.optString("period_label", "ARCHIVE"),
-          isSample = r.optBoolean("is_sample", false),
-          totalSeconds = r.optDouble("total_seconds", 0.0),
-          totalSessions = r.optInt("total_sessions", 0),
-          qualifyingPlays = r.optInt("qualifying_plays", 0),
-          uniqueTracks = r.optInt("unique_tracks", 0),
-          uniqueArtists = r.optInt("unique_artists", 0),
-          uniqueAlbums = r.optInt("unique_albums", 0),
-          activeDays = r.optInt("active_days", 0),
-          longestStreakDays = r.optInt("longest_streak_days", 0),
-          hourlySeconds = hours,
-          peakHour = r.optInt("peak_hour", 0),
-          chronologyTag = r.optString("chronology_tag", "NO SIGNAL RECORDED"),
-          peakWeekdayLabel = r.optString("peak_weekday_label", "—"),
-          topTracks = topTracks,
-          topArtists = topArtists,
-          topAlbums = topAlbums,
-          fidelity = fidelity,
-          devicesMerged = devices,
-          recentSessions = recent,
-          archetypeCode = r.optString("archetype_code", "STANDBY"),
-          archetypeTitle = r.optString("archetype_title", "Awaiting Session Data"),
-          archetypeNote = r.optString("archetype_note"),
-        ),
-        sync = WrappedSyncStatusUi(
-          localDeviceName = s.optString("local_device_name", "Sonora Android"),
-          lanEndpoint = if (s.isNull("lan_endpoint")) null else s.optString("lan_endpoint"),
-          totalStoredEvents = s.optInt("total_stored_events", 0),
-          autoSyncLan = s.optBoolean("auto_sync_lan", true),
-          discoveredPeers = peers,
-          knownPeers = known,
-          lastSyncMessage = if (s.isNull("last_sync_message")) null else s.optString("last_sync_message"),
-          syncInProgress = s.optBoolean("sync_in_progress", false),
-        ),
+      PluginsSnapshotUi(
+        pluginsDir = root.optString("plugins_dir"),
+        activeDspCount = root.optInt("active_dsp_count", 0),
+        activeExtCount = root.optInt("active_ext_count", 0),
+        plugins = list,
+        hookLogs = logs,
       )
     } catch (_: Exception) {
-      WrappedUiState(periodKey, includeSample)
+      PluginsSnapshotUi()
     }
   }
 }

@@ -49,10 +49,13 @@ object SonoraNative {
   external fun nativeSetLyricsOffsetMs(offsetMs: Long)
   external fun nativeGetLyricsRaw(): String
 
-  external fun nativeGetWrappedJson(periodKey: String, includeSample: Boolean): String
-  external fun nativeTriggerWrappedSync(targetAddr: String)
-  external fun nativeSetWrappedAutoSync(enabled: Boolean)
-  external fun nativeExportWrappedSyncJson(): String
-  external fun nativeImportWrappedSyncJson(rawJson: String): String
-  external fun nativeCreateWrappedTopPlaylist(periodKey: String)
+  external fun nativeGetPluginsJson(): String
+  external fun nativeReloadPlugins()
+  external fun nativeInstallStarterPlugins(): Int
+  external fun nativeImportPluginJson(rawJson: String): String
+  external fun nativeDeletePlugin(pluginId: String)
+  external fun nativeSetPluginEnabled(pluginId: String, enabled: Boolean)
+  external fun nativeSetPluginParam(pluginId: String, paramId: String, value: Float)
+  external fun nativeMovePlugin(pluginId: String, direction: Int)
+  external fun nativeResetPluginParams(pluginId: String)
 }

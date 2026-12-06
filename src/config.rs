@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 
 use crate::hotkeys::HotkeyConfig;
+use crate::plugins::PluginConfig;
 
 static DATA_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 
@@ -349,6 +350,7 @@ pub struct AppConfig {
     pub shuffle: bool,
     pub repeat_mode: RepeatMode,
     pub hotkeys: HotkeyConfig,
+    pub plugins: PluginConfig,
 }
 
 impl Default for AppConfig {
@@ -370,6 +372,7 @@ impl Default for AppConfig {
             shuffle: false,
             repeat_mode: RepeatMode::Off,
             hotkeys: HotkeyConfig::default(),
+            plugins: PluginConfig::default(),
         }
     }
 }
@@ -416,8 +419,8 @@ impl AppConfig {
         Self::data_dir().join("loudness_cache.json")
     }
 
-    pub fn wrapped_history_path() -> PathBuf {
-        Self::data_dir().join("wrapped_history.json")
+    pub fn plugins_dir() -> PathBuf {
+        Self::data_dir().join("plugins")
     }
 
     pub fn load() -> Self {

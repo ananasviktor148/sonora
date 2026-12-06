@@ -32,11 +32,7 @@ use crate::lyrics::{self, LyricsDocument};
 use crate::playlists::{
     is_playlist_file, parse_m3u_file, Playlist, PlaylistEntry, PlaylistLibrary, ShuffleDeck,
 };
-use crate::wrapped::{
-    resolve_top_playlist_entries, TrackSnapshotInput, WrappedEngine, WrappedPeriod,
-};
-#[cfg(test)]
-use crate::wrapped::WrappedStore;
+use crate::plugins::{PlaybackEventPayload, PluginDspChain, PluginRegistry};
 
 pub const VISUALIZER_FLOAT_LEN: usize = SPECTRUM_BANDS * 2 + MAX_METER_CHANNELS * 3; // 48 + 48 + 8 + 8 + 8 = 120
 
@@ -109,7 +105,6 @@ pub struct MobileSnapshot {
     pub lyrics: Option<LyricsDocument>,
     pub lyrics_offset_ms: i64,
     pub cover_revision: u64,
-    pub wrapped_edition_active: bool,
     pub error_message: Option<String>,
     pub toast: Option<String>,
 }
@@ -168,8 +163,8 @@ pub struct SonoraMobileEngine {
     error_message: Option<String>,
     toast: Option<String>,
 
-    pub wrapped: Arc<WrappedEngine>,
-    session_rendered_frames: u64,
+    pub plugin_registry: PluginRegistry,
+    plugin_chain: PluginDspChain,
 }
 
 impl SonoraMobileEngine {
@@ -180,23 +175,15 @@ impl SonoraMobileEngine {
             config.dsd.output_mode = DsdOutputMode::Pcm176k;
         }
         let library = PlaylistLibrary::load();
-        Self::from_parts(config, library, WrappedEngine::new())
+        Self::from_parts(config, library)
     }
 
     #[cfg(test)]
     pub fn new_in_memory() -> Self {
-        Self::from_parts(
-            AppConfig::default(),
-            PlaylistLibrary::default_with_references(),
-            WrappedEngine::new_offline_for_test(WrappedStore::default()),
-        )
+        Self::from_parts(AppConfig::default(), PlaylistLibrary::default_with_references())
     }
 
-    fn from_parts(
-        config: AppConfig,
-        library: PlaylistLibrary,
-        wrapped: Arc<WrappedEngine>,
-    ) -> Self {
+    fn from_parts(config: AppConfig, library: PlaylistLibrary) -> Self {
         let initial_pl_id = library.active_id.clone();
         let has_tracks = library
             .active()
@@ -204,6 +191,9 @@ impl SonoraMobileEngine {
             .unwrap_or(false);
 
         let eq = TenBandEq::new(48_000, 2, &config.eq);
+        let plugin_registry = PluginRegistry::load_default();
+        let mut plugin_chain = PluginDspChain::new(AppConfig::plugins_dir());
+        plugin_chain.reload_from_disk(&config.plugins, 48_000, 2);
         let mut engine = Self {
             config,
             library,
@@ -243,8 +233,8 @@ impl SonoraMobileEngine {
             cached_cover_bytes: None,
             error_message: None,
             toast: None,
-            wrapped,
-            session_rendered_frames: 0,
+            plugin_registry,
+            plugin_chain,
         };
 
         if has_tracks {
@@ -441,6 +431,11 @@ impl SonoraMobileEngine {
                     self.eq
                         .update(self.output_rate, processed.len(), &self.config.eq);
                     self.eq.process_in_place(&mut processed, &self.config.eq);
+                    self.plugin_chain.process_in_place(
+                        &mut processed,
+                        self.output_rate,
+                        &self.config.plugins,
+                    );
 
                     self.pending_interleaved = self.router.mix_to_interleaved(
                         &processed,
@@ -458,6 +453,11 @@ impl SonoraMobileEngine {
                         if let Ok(mut tail) = up.flush() {
                             if tail.first().map(|c| !c.is_empty()).unwrap_or(false) {
                                 self.eq.process_in_place(&mut tail, &self.config.eq);
+                                self.plugin_chain.process_in_place(
+                                    &mut tail,
+                                    self.output_rate,
+                                    &self.config.plugins,
+                                );
                                 self.pending_interleaved = self.router.mix_to_interleaved(
                                     &tail,
                                     channels,
@@ -485,9 +485,7 @@ impl SonoraMobileEngine {
         }
 
         if written > 0 {
-            let delta = (written / channels) as u64;
-            self.played_frames += delta;
-            self.session_rendered_frames += delta;
+            self.played_frames += (written / channels) as u64;
             written as i32
         } else if self.decoder.is_none() && self.pending_offset >= self.pending_interleaved.len() {
             self.state = PlaybackState::Finished;
@@ -499,8 +497,6 @@ impl SonoraMobileEngine {
     }
 
     pub fn load_track(&mut self, playlist_id: &str, index: usize, autoplay: bool) {
-        self.sync_wrapped_session();
-        self.wrapped.flush();
         let Some((entry, pl_len)) = self.library.get(playlist_id).and_then(|pl| {
             pl.tracks
                 .get(index)
@@ -565,6 +561,9 @@ impl SonoraMobileEngine {
 
                 self.lyrics = lyrics::load_local_lyrics(&entry.path);
                 self.trigger_auto_volume(Some(entry.path.clone()), false);
+                if autoplay {
+                    self.dispatch_plugin_event("track_start");
+                }
             }
             Err(e) => {
                 log::error!("Failed to open {}: {}", entry.path.display(), e);
@@ -618,10 +617,10 @@ impl SonoraMobileEngine {
     }
 
     pub fn pause(&mut self) {
-        self.sync_wrapped_session();
         if self.state == PlaybackState::Playing {
             self.state = PlaybackState::Paused;
             self.visualizer.reset_meters();
+            self.dispatch_plugin_event("pause");
         }
     }
 
@@ -634,8 +633,6 @@ impl SonoraMobileEngine {
     }
 
     pub fn stop(&mut self) {
-        self.sync_wrapped_session();
-        self.wrapped.flush();
         self.state = PlaybackState::Stopped;
         self.decoder = None;
         self.pending_interleaved.clear();
@@ -643,10 +640,10 @@ impl SonoraMobileEngine {
         self.seek_base_secs = 0.0;
         self.played_frames = 0;
         self.visualizer.reset_meters();
+        self.dispatch_plugin_event("stop");
     }
 
     pub fn seek(&mut self, target_secs: f64) {
-        self.sync_wrapped_session();
         let Some(ref info) = self.track_info else {
             return;
         };
@@ -677,6 +674,7 @@ impl SonoraMobileEngine {
             up.reset();
         }
         self.eq.reset();
+        self.plugin_chain.reset();
         self.router.reset();
         self.seek_base_secs = clamped;
         self.played_frames = 0;
@@ -692,8 +690,6 @@ impl SonoraMobileEngine {
     }
 
     pub fn next_track(&mut self, user_triggered: bool) {
-        self.sync_wrapped_session();
-        self.wrapped.flush();
         let pid = self.playback_playlist_id();
         let len = self.library.get(&pid).map(|p| p.tracks.len()).unwrap_or(0);
         if len == 0 {
@@ -1177,7 +1173,7 @@ impl SonoraMobileEngine {
         else {
             return;
         };
-        if self.library.add_track_to(target_id, entry.clone()) {
+        if self.library.add_track_to(target_id, entry) {
             self.library.save();
             let pname = self
                 .library
@@ -1332,79 +1328,117 @@ impl SonoraMobileEngine {
         out
     }
 
-    pub fn sync_wrapped_session(&mut self) {
-        let drained = self.session_rendered_frames;
-        self.session_rendered_frames = 0;
-        let dt_secs = if drained > 0 {
-            (drained as f64) / (self.output_rate.max(8_000) as f64)
-        } else {
-            0.0
-        };
-        let input = if let (Some(ref info), Some(ref props)) = (&self.track_info, &self.props) {
-            let sp = build_signal_path_str(
-                props,
-                self.output_rate,
-                self.output_channels,
-                "Android AudioTrack",
-                "32-bit float",
-                &self.config,
-                &self.auto_volume,
-            );
-            let upsampled = self.output_rate > props.decoded_sample_rate;
-            Some(TrackSnapshotInput::from_track_info(
-                info,
-                self.output_rate,
-                sp.bit_perfect,
-                upsampled,
-                self.config.eq.enabled,
-                "Android AudioTrack",
-            ))
-        } else {
-            None
-        };
-        self.wrapped.tick_playback(
-            self.state,
-            self.current_position(),
-            dt_secs,
-            input.as_ref(),
-        );
+    pub fn plugins_snapshot_json(&self) -> String {
+        let snap = self.plugin_registry.ui_snapshot(&self.config.plugins);
+        serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into())
     }
 
-    pub fn create_wrapped_top_playlist(&mut self, period_key: &str) -> String {
-        let period = WrappedPeriod::from_key(period_key);
-        let report = self.wrapped.report(period, false);
-        let entries = resolve_top_playlist_entries(&report, &self.library);
-        if entries.is_empty() {
-            let msg = "No matching local files in playlists for these archive tracks".to_string();
-            self.set_toast(msg.clone());
-            return msg;
-        }
-        let target_name = format!("Wrapped · {} Top {}", report.period_label, entries.len());
-        let existing_id = self
-            .library
-            .playlists
-            .iter()
-            .find(|p| p.name.eq_ignore_ascii_case(&target_name))
-            .map(|p| p.id.clone());
-        let count = entries.len();
-        if let Some(pid) = existing_id {
-            if let Some(pl) = self.library.get_mut(&pid) {
-                pl.tracks = entries;
-            }
-            self.library.active_id = pid;
+    pub fn reload_plugins(&mut self) {
+        self.plugin_registry.reload();
+        let ch = self.props.as_ref().map(|p| p.channels).unwrap_or(2);
+        self.plugin_chain
+            .reload_from_disk(&self.config.plugins, self.output_rate, ch);
+        self.set_toast(format!(
+            "RELOADED {} PLUGIN(S)",
+            self.plugin_registry.plugins().len()
+        ));
+    }
+
+    pub fn install_starter_plugins(&mut self) -> usize {
+        let n = self.plugin_registry.install_starter_plugins();
+        let ch = self.props.as_ref().map(|p| p.channels).unwrap_or(2);
+        self.plugin_chain
+            .reload_from_disk(&self.config.plugins, self.output_rate, ch);
+        self.set_toast(if n > 0 {
+            format!("INSTALLED {} STUDIO PACK PLUGIN(S)", n)
         } else {
-            self.library.create_playlist(&target_name, entries);
+            "STUDIO PACK ALREADY INSTALLED".into()
+        });
+        n
+    }
+
+    pub fn import_plugin_json(&mut self, raw: &str) -> String {
+        match self.plugin_registry.import_manifest_json(raw) {
+            Ok(m) => {
+                self.config.plugins.ensure_in_order(&m.id);
+                self.config.save();
+                let ch = self.props.as_ref().map(|p| p.channels).unwrap_or(2);
+                self.plugin_chain
+                    .reload_from_disk(&self.config.plugins, self.output_rate, ch);
+                let msg = format!("INSTALLED PLUGIN · {}", m.name.to_uppercase());
+                self.set_toast(msg.clone());
+                msg
+            }
+            Err(e) => {
+                let msg = format!("PLUGIN IMPORT FAILED · {}", e);
+                self.set_toast(msg.clone());
+                msg
+            }
         }
-        self.library.save();
-        let msg = format!("SAVED PLAYLIST · {} ({} TRACKS)", target_name.to_uppercase(), count);
-        self.set_toast(msg.clone());
-        msg
+    }
+
+    pub fn delete_plugin(&mut self, id: &str) {
+        match self.plugin_registry.delete_plugin(id) {
+            Ok(()) => {
+                self.config.plugins.remove_plugin(id);
+                self.config.save();
+                let ch = self.props.as_ref().map(|p| p.channels).unwrap_or(2);
+                self.plugin_chain
+                    .reload_from_disk(&self.config.plugins, self.output_rate, ch);
+                self.set_toast("REMOVED PLUGIN");
+            }
+            Err(e) => self.set_toast(format!("REMOVE FAILED · {}", e)),
+        }
+    }
+
+    pub fn set_plugin_enabled(&mut self, id: &str, enabled: bool) {
+        self.config.plugins.set_enabled(id, enabled);
+        self.config.save();
+        let ch = self.props.as_ref().map(|p| p.channels).unwrap_or(2);
+        self.plugin_chain
+            .reload_from_disk(&self.config.plugins, self.output_rate, ch);
+    }
+
+    pub fn set_plugin_param(&mut self, id: &str, param_id: &str, value: f32) {
+        self.config.plugins.set_param(id, param_id, value);
+        self.config.save();
+    }
+
+    pub fn move_plugin(&mut self, id: &str, direction: i32) {
+        self.config.plugins.move_plugin(id, direction);
+        self.config.save();
+        let ch = self.props.as_ref().map(|p| p.channels).unwrap_or(2);
+        self.plugin_chain
+            .reload_from_disk(&self.config.plugins, self.output_rate, ch);
+    }
+
+    pub fn reset_plugin_params(&mut self, id: &str) {
+        self.config.plugins.reset_params(id);
+        self.config.save();
+    }
+
+    fn dispatch_plugin_event(&self, event: &str) {
+        if let Some(ref info) = self.track_info {
+            self.plugin_registry.dispatch_playback_event(
+                &self.config.plugins,
+                PlaybackEventPayload {
+                    event: event.to_string(),
+                    title: info.title.clone(),
+                    artist: info.artist.clone(),
+                    album: info.album.clone(),
+                    format: info.format.clone(),
+                    sample_rate: info.sample_rate,
+                    duration: info.duration,
+                    file_path: info.file_path.to_string_lossy().into_owned(),
+                },
+            );
+        }
     }
 
     pub fn snapshot(&mut self) -> MobileSnapshot {
         self.poll_pending_auto_volume();
-        self.sync_wrapped_session();
 
+        let active_dsp_names = self.plugin_chain.active_names();
         let (src_sr, src_ch, upsampled, downmixed, signal_path) = if let Some(ref props) = self.props
         {
             let sp = build_signal_path_str(
@@ -1415,6 +1449,7 @@ impl SonoraMobileEngine {
                 "32-bit float",
                 &self.config,
                 &self.auto_volume,
+                &active_dsp_names,
             );
             (
                 props.source_sample_rate,
@@ -1452,7 +1487,6 @@ impl SonoraMobileEngine {
             lyrics: self.lyrics.clone(),
             lyrics_offset_ms: self.lyrics_offset_ms,
             cover_revision: self.cover_revision,
-            wrapped_edition_active: self.wrapped.is_edition_active(),
             error_message: self.error_message.clone(),
             toast: self.take_toast(),
         }

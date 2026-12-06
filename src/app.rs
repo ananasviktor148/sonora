@@ -26,9 +26,8 @@ use crate::lyrics::{self, is_lyrics_file, LyricsDocument, SUPPORTED_LYRICS_EXTEN
 use crate::playlists::{
     export_m3u8, is_playlist_file, parse_m3u_file, PlaylistEntry, PlaylistLibrary, ShuffleDeck,
 };
-use crate::wrapped::{
-    format_duration_editorial, resolve_top_playlist_entries, TrackSnapshotInput, WrappedEngine,
-    WrappedPeriod, WrappedReport, WrappedSyncStatus,
+use crate::plugins::{
+    self, DspRuntime, PlaybackEventPayload, PluginKind, PluginRegistry, PluginsUiSnapshot,
 };
 
 // ── Centralized Sonora Design Tokens (P3 · Industrial Hi-Fi Studio) ──────────
@@ -87,13 +86,7 @@ enum CenterTab {
     UpsamplerDsd,
     MultiChannel,
     Equalizer,
-    Wrapped,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WrappedViewMode {
-    StoryFolio,
-    LedgerSync,
+    Plugins,
 }
 
 #[derive(Debug, Clone)]
@@ -167,6 +160,7 @@ pub struct AudioPlayerApp {
     lyrics_offset_ms: i64,
     last_scrolled_lyric_line: Option<usize>,
     lyrics_force_scroll: bool,
+    lyrics_reset_scroll_to_top: bool,
     lyrics_last_scroll_y: f32,
     lyrics_programmatic_scroll: bool,
     editing_lyrics: bool,
@@ -185,17 +179,15 @@ pub struct AudioPlayerApp {
     cleared_playlist_undo: Option<ClearedPlaylistUndo>,
     toast: Option<ToastMessage>,
 
-    // Sonora Wrapped & Cross-Device Archive Sync
-    wrapped: Arc<WrappedEngine>,
-    wrapped_period: WrappedPeriod,
-    wrapped_view: WrappedViewMode,
-    wrapped_slide: usize,
-    wrapped_auto_advance: bool,
-    wrapped_slide_started: Instant,
-    wrapped_sample_preview: bool,
-    wrapped_manual_peer_buf: String,
-    last_tick_instant: Instant,
-    wrapped_top_art_cache: Option<(PathBuf, egui::TextureHandle)>,
+    // Custom Plugins Host & UI State
+    plugin_registry: PluginRegistry,
+    plugins_snapshot: Option<PluginsUiSnapshot>,
+    plugins_snapshot_dirty: bool,
+    plugins_snapshot_at: Instant,
+    new_plugin_name_buf: String,
+    new_plugin_kind: PluginKind,
+    show_plugin_author_spec: bool,
+    taskbar_icon_applied: bool,
 }
 
 impl AudioPlayerApp {
@@ -219,41 +211,18 @@ impl AudioPlayerApp {
         );
 
         let reduced_motion = prefers_reduced_motion();
-        let wrapped = WrappedEngine::new();
-        let wrapped_edition_active = wrapped.is_edition_active();
+        let plugin_registry = PluginRegistry::load_default();
         let initial_tab = match std::env::var("SONORA_INITIAL_TAB")
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase()
             .as_str()
         {
-            "wrapped" if wrapped_edition_active => CenterTab::Wrapped,
             "upsampler" => CenterTab::UpsamplerDsd,
             "multichannel" => CenterTab::MultiChannel,
             "eq" | "equalizer" => CenterTab::Equalizer,
+            "plugins" => CenterTab::Plugins,
             _ => CenterTab::NowPlaying,
-        };
-        let wrapped_view = match std::env::var("SONORA_WRAPPED_VIEW")
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "ledger" | "sync" => WrappedViewMode::LedgerSync,
-            _ => WrappedViewMode::StoryFolio,
-        };
-        let wrapped_sample_preview = std::env::var("SONORA_WRAPPED_PREVIEW")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-        let wrapped_slide = std::env::var("SONORA_WRAPPED_SLIDE")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .map(|i| i.min(5))
-            .unwrap_or(0);
-        let wrapped_auto_advance = if wrapped_sample_preview {
-            false
-        } else {
-            !reduced_motion
         };
 
         let mut app = Self {
@@ -290,6 +259,7 @@ impl AudioPlayerApp {
             lyrics_offset_ms: 0,
             last_scrolled_lyric_line: None,
             lyrics_force_scroll: true,
+            lyrics_reset_scroll_to_top: true,
             lyrics_last_scroll_y: 0.0,
             lyrics_programmatic_scroll: false,
             editing_lyrics: false,
@@ -301,16 +271,14 @@ impl AudioPlayerApp {
             focus_search_requested: false,
             cleared_playlist_undo: None,
             toast: None,
-            wrapped,
-            wrapped_period: WrappedPeriod::default_now(),
-            wrapped_view,
-            wrapped_slide,
-            wrapped_auto_advance,
-            wrapped_slide_started: Instant::now(),
-            wrapped_sample_preview,
-            wrapped_manual_peer_buf: String::new(),
-            last_tick_instant: Instant::now(),
-            wrapped_top_art_cache: None,
+            plugin_registry,
+            plugins_snapshot: None,
+            plugins_snapshot_dirty: true,
+            plugins_snapshot_at: Instant::now(),
+            new_plugin_name_buf: String::new(),
+            new_plugin_kind: PluginKind::Dsp,
+            show_plugin_author_spec: false,
+            taskbar_icon_applied: false,
         };
 
         // Pre-stage Track 01 of the active playlist (paused, ready to inspect or play)
@@ -577,22 +545,24 @@ impl AudioPlayerApp {
         }
 
         for p in collected {
-            if WrappedEngine::looks_like_sync_bundle_file(&p) {
+            if p.file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("manifest.json"))
+                .unwrap_or(false)
+            {
                 if let Ok(raw) = std::fs::read_to_string(&p) {
-                    match self.wrapped.import_bundle_json(&raw) {
-                        Ok(sum) => {
-                            self.wrapped_sample_preview = false;
+                    match self.plugin_registry.import_manifest_json(&raw) {
+                        Ok(m) => {
+                            self.config.plugins.ensure_in_order(&m.id);
+                            self.push_config();
+                            self.engine.send(AudioCommand::ReloadPlugins);
                             self.show_toast(
-                                format!(
-                                    "MERGED {} SESSIONS FROM {}",
-                                    sum.added_events + sum.updated_events,
-                                    sum.peer_name.to_uppercase()
-                                ),
+                                format!("INSTALLED PLUGIN · {}", m.name.to_uppercase()),
                                 false,
                             );
                         }
                         Err(err) => {
-                            self.show_toast(format!("SYNC IMPORT FAILED · {}", err), true);
+                            self.show_toast(format!("PLUGIN IMPORT FAILED · {}", err), true);
                         }
                     }
                 }
@@ -653,7 +623,6 @@ impl AudioPlayerApp {
     }
 
     fn load_from_playlist(&mut self, playlist_id: &str, index: usize, autoplay: bool) {
-        self.wrapped.flush();
         let (entry, pl_len) = match self.library.get(playlist_id).and_then(|pl| {
             pl.tracks
                 .get(index)
@@ -675,6 +644,7 @@ impl AudioPlayerApp {
         self.lyrics_offset_ms = 0;
         self.last_scrolled_lyric_line = None;
         self.lyrics_force_scroll = true;
+        self.lyrics_reset_scroll_to_top = true;
         self.lyrics_last_scroll_y = 0.0;
         self.mute_solo = ChannelMuteSolo::default();
         self.engine
@@ -687,7 +657,31 @@ impl AudioPlayerApp {
         });
 
         self.trigger_auto_volume(Some(entry.path.clone()), false);
-        self.load_lyrics_for_track(&entry.path, &entry.artist, &entry.title, false);
+        let mut hook_title = entry.title.clone();
+        let mut hook_artist = entry.artist.clone();
+        let mut hook_album = entry.album.clone();
+        self.plugin_registry.apply_metadata_rules(
+            &self.config.plugins,
+            &mut hook_title,
+            &mut hook_artist,
+            &mut hook_album,
+        );
+        self.load_lyrics_for_track(&entry.path, &hook_artist, &hook_title, false);
+        if autoplay {
+            self.plugin_registry.dispatch_playback_event(
+                &self.config.plugins,
+                PlaybackEventPayload {
+                    event: "track_start".into(),
+                    title: hook_title,
+                    artist: hook_artist,
+                    album: hook_album,
+                    format: entry.format.clone(),
+                    sample_rate: entry.sample_rate,
+                    duration: entry.duration,
+                    file_path: entry.path.to_string_lossy().into_owned(),
+                },
+            );
+        }
     }
 
     fn collect_album_peer_paths(&self, track_path: &Path) -> Vec<PathBuf> {
@@ -994,10 +988,26 @@ impl AudioPlayerApp {
         let gen_arc = Arc::clone(&self.lyrics_generation);
         let artist_s = artist.to_string();
         let title_s = title.to_string();
+        let album_s = self
+            .track_info
+            .as_ref()
+            .map(|t| t.album.clone())
+            .unwrap_or_default();
+        let duration_s = self.track_info.as_ref().map(|t| t.duration).unwrap_or(0.0);
+        let plugin_providers = self
+            .plugin_registry
+            .active_lyrics_providers(&self.config.plugins);
         *state_arc.lock().unwrap() = LyricsState::Loading;
 
         std::thread::spawn(move || {
-            let result = lyrics::fetch_online_lyrics(&artist_s, &title_s);
+            let result = plugins::fetch_lyrics_via_providers(
+                &plugin_providers,
+                &artist_s,
+                &title_s,
+                &album_s,
+                duration_s,
+            )
+            .or_else(|| lyrics::fetch_online_lyrics(&artist_s, &title_s));
             let current_gen = *gen_arc.lock().unwrap();
             if current_gen != gen {
                 return;
@@ -1351,7 +1361,6 @@ impl AudioPlayerApp {
         match action {
             HotkeyAction::PlayPause => self.toggle_play_pause(),
             HotkeyAction::Stop => {
-                self.wrapped.flush();
                 self.engine.send(AudioCommand::Stop);
                 if self.config.hotkeys.show_toast_on_hotkey {
                     self.show_toast("PLAYBACK · STOPPED", false);
@@ -1391,11 +1400,7 @@ impl AudioPlayerApp {
             HotkeyAction::TabUpsampler => self.active_tab = CenterTab::UpsamplerDsd,
             HotkeyAction::TabMultiChannel => self.active_tab = CenterTab::MultiChannel,
             HotkeyAction::TabEqualizer => self.active_tab = CenterTab::Equalizer,
-            HotkeyAction::TabWrapped => {
-                if self.wrapped.is_edition_active() {
-                    self.active_tab = CenterTab::Wrapped;
-                }
-            }
+            HotkeyAction::TabPlugins => self.active_tab = CenterTab::Plugins,
             HotkeyAction::ShowHotkeys => {
                 self.show_hotkeys_modal = !self.show_hotkeys_modal;
                 if !self.show_hotkeys_modal {
@@ -1483,13 +1488,8 @@ impl AudioPlayerApp {
         }
 
         // 4. Match in-app keyboard events against user-configured local bindings
-        let edition_active = self.wrapped.is_edition_active();
         let typing = ctx.wants_keyboard_input();
         let mut quick_slash_search = false;
-        let mut wrapped_slide_step: i32 = 0;
-        let on_wrapped_folio = edition_active
-            && self.active_tab == CenterTab::Wrapped
-            && self.wrapped_view == WrappedViewMode::StoryFolio;
         let triggered: Vec<HotkeyAction> = ctx.input(|i| {
             let mut matched = Vec::new();
             for ev in &i.events {
@@ -1506,9 +1506,6 @@ impl AudioPlayerApp {
 
                 let mut event_matched = false;
                 for &action in HotkeyAction::ALL {
-                    if action == HotkeyAction::TabWrapped && !edition_active {
-                        continue;
-                    }
                     let Some(combo) = self.config.hotkeys.binding(action).local else {
                         continue;
                     };
@@ -1531,14 +1528,9 @@ impl AudioPlayerApp {
                     && !modifiers.command
                     && !modifiers.alt
                     && !modifiers.shift
+                    && key == egui::Key::Slash
                 {
-                    if key == egui::Key::Slash {
-                        quick_slash_search = true;
-                    } else if on_wrapped_folio && key == egui::Key::OpenBracket {
-                        wrapped_slide_step = -1;
-                    } else if on_wrapped_folio && key == egui::Key::CloseBracket {
-                        wrapped_slide_step = 1;
-                    }
+                    quick_slash_search = true;
                 }
             }
             matched
@@ -1546,13 +1538,6 @@ impl AudioPlayerApp {
 
         if quick_slash_search {
             self.focus_search_requested = true;
-        }
-        if wrapped_slide_step != 0 {
-            let next_i = (self.wrapped_slide as i32 + wrapped_slide_step).clamp(0, 5) as usize;
-            if next_i != self.wrapped_slide {
-                self.wrapped_slide = next_i;
-                self.wrapped_slide_started = Instant::now();
-            }
         }
         for action in triggered {
             self.execute_hotkey_action(action);
@@ -1587,40 +1572,12 @@ impl AudioPlayerApp {
 }
 
 impl eframe::App for AudioPlayerApp {
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.wrapped.flush();
-    }
-
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.taskbar_icon_applied {
+            self.taskbar_icon_applied = apply_win32_taskbar_icon();
+        }
         self.status = self.engine.status();
         self.track_info = self.engine.track_info();
-
-        let now_tick = Instant::now();
-        let dt_secs = now_tick
-            .saturating_duration_since(self.last_tick_instant)
-            .as_secs_f64()
-            .clamp(0.0, 1.0);
-        self.last_tick_instant = now_tick;
-        let snapshot_in = self.track_info.as_ref().map(|info| {
-            TrackSnapshotInput::from_track_info(
-                info,
-                self.status.output_sample_rate,
-                self.status.signal_path.bit_perfect,
-                self.status.upsampled,
-                self.config.eq.enabled,
-                &self.status.output_device_name,
-            )
-        });
-        self.wrapped.tick_playback(
-            self.status.state,
-            self.status.position,
-            dt_secs,
-            snapshot_in.as_ref(),
-        );
-
-        if self.active_tab == CenterTab::Wrapped && !self.wrapped.is_edition_active() {
-            self.active_tab = CenterTab::NowPlaying;
-        }
 
         if self.status.state == PlaybackState::Finished {
             self.play_next(false);
@@ -1641,17 +1598,12 @@ impl eframe::App for AudioPlayerApp {
         self.update_album_art(ctx);
         self.update_visualizer();
 
-        let wrapped_folio_animating = self.active_tab == CenterTab::Wrapped
-            && self.wrapped_view == WrappedViewMode::StoryFolio
-            && self.wrapped_auto_advance;
         if self.status.state == PlaybackState::Playing
             || self.spectrum.bands.iter().any(|&v| v > 0.005)
         {
             ctx.request_repaint_after(Duration::from_millis(16));
-        } else if wrapped_folio_animating {
-            ctx.request_repaint_after(Duration::from_millis(33));
         } else {
-            ctx.request_repaint_after(Duration::from_millis(120));
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
 
         if let Some(ref t) = self.toast {
@@ -2462,15 +2414,13 @@ impl AudioPlayerApp {
     }
 
     fn render_nav_tabs(&mut self, ui: &mut egui::Ui) {
-        let mut tabs = vec![
+        let tabs = [
             (CenterTab::NowPlaying, "01 · PLAYING", HotkeyAction::TabNowPlaying),
             (CenterTab::UpsamplerDsd, "02 · UPSAMPLER & DSD", HotkeyAction::TabUpsampler),
             (CenterTab::MultiChannel, "03 · MULTI-CHANNEL", HotkeyAction::TabMultiChannel),
             (CenterTab::Equalizer, "04 · EQUALIZER", HotkeyAction::TabEqualizer),
+            (CenterTab::Plugins, "05 · PLUGINS", HotkeyAction::TabPlugins),
         ];
-        if self.wrapped.is_edition_active() {
-            tabs.push((CenterTab::Wrapped, "05 · WRAPPED", HotkeyAction::TabWrapped));
-        }
         egui::Frame::new()
             .fill(BG_WELL)
             .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
@@ -3857,10 +3807,20 @@ impl AudioPlayerApp {
                             148,
                         );
 
-                        let scroll_out = egui::ScrollArea::vertical()
+                        let reset_to_top = self.lyrics_reset_scroll_to_top;
+                        if reset_to_top {
+                            self.lyrics_reset_scroll_to_top = false;
+                            self.lyrics_last_scroll_y = 0.0;
+                            self.lyrics_programmatic_scroll = true;
+                        }
+
+                        let mut lyrics_scroll = egui::ScrollArea::vertical()
                             .id_salt("lyrics_transcript_scroll")
-                            .auto_shrink([false; 2])
-                            .show(ui, |ui| {
+                            .auto_shrink([false; 2]);
+                        if reset_to_top {
+                            lyrics_scroll = lyrics_scroll.vertical_scroll_offset(0.0);
+                        }
+                        let scroll_out = lyrics_scroll.show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.add_space(6.0);
                                 if doc.is_synced() {
@@ -4002,7 +3962,7 @@ impl AudioPlayerApp {
                             }
                         }
                         self.lyrics_last_scroll_y = scroll_out.state.offset.y;
-                        if !should_scroll {
+                        if !should_scroll && !reset_to_top {
                             self.lyrics_programmatic_scroll = false;
                         }
 
@@ -4200,7 +4160,7 @@ impl AudioPlayerApp {
                     CenterTab::UpsamplerDsd => self.render_upsampler_dsd_tab(ui),
                     CenterTab::MultiChannel => self.render_multichannel_tab(ui),
                     CenterTab::Equalizer => self.render_eq_tab(ui),
-                    CenterTab::Wrapped => self.render_wrapped_tab(ctx, ui),
+                    CenterTab::Plugins => self.render_plugins_tab(ui),
                 }
             });
 
@@ -4339,7 +4299,7 @@ impl AudioPlayerApp {
                 format!("{}-bit PCM", info.bit_depth)
             };
             let in_ch = if info.channels > 2 {
-                info.channel_layout_name().to_string()
+                info.channel_layout_name()
             } else {
                 format!("{}CH", info.channels)
             };
@@ -4456,83 +4416,119 @@ impl AudioPlayerApp {
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    egui::Grid::new("hero_signal_strip_grid")
-                        .num_columns(2)
-                        .spacing([12.0, 4.0])
-                        .min_col_width(28.0)
-                        .show(ui, |ui| {
-                            // Row 1: IN
-                            ui.label(
-                                egui::RichText::new("IN")
-                                    .size(9.5)
-                                    .monospace()
-                                    .strong()
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&in_summary)
-                                        .size(10.5)
-                                        .monospace()
-                                        .color(TEXT_PRIMARY),
-                                )
-                                .wrap(),
-                            );
-                            ui.end_row();
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
 
-                            // Row 2: DSP
-                            ui.label(
-                                egui::RichText::new("DSP")
-                                    .size(9.5)
-                                    .monospace()
-                                    .strong()
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
-                                for (i, (seg, col)) in dsp_segments.iter().enumerate() {
-                                    if i > 0 {
-                                        ui.label(
-                                            egui::RichText::new("·")
-                                                .size(10.0)
-                                                .monospace()
-                                                .color(TEXT_MUTED),
-                                        );
-                                    }
+                        // Row 1: IN
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(32.0, 18.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
                                     ui.label(
-                                        egui::RichText::new(seg)
-                                            .size(10.5)
+                                        egui::RichText::new("IN")
+                                            .size(9.5)
                                             .monospace()
                                             .strong()
-                                            .color(*col),
+                                            .color(TEXT_MUTED),
                                     );
-                                }
+                                },
+                            );
+                            let rw = ui.available_width().max(40.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(rw);
+                                ui.set_max_width(rw);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&in_summary)
+                                            .size(10.5)
+                                            .monospace()
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .wrap(),
+                                );
                             });
-                            ui.end_row();
-
-                            // Row 3: OUT
-                            ui.label(
-                                egui::RichText::new("OUT")
-                                    .size(9.5)
-                                    .monospace()
-                                    .strong()
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&out_summary)
-                                        .size(10.5)
-                                        .monospace()
-                                        .color(if self.status.rate_clamped {
-                                            STATUS_WARN
-                                        } else {
-                                            TEXT_PRIMARY
-                                        }),
-                                )
-                                .wrap(),
-                            );
-                            ui.end_row();
                         });
+
+                        // Row 2: DSP
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(32.0, 18.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new("DSP")
+                                            .size(9.5)
+                                            .monospace()
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                },
+                            );
+                            let rw = ui.available_width().max(40.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(rw);
+                                ui.set_max_width(rw);
+                                flow_row(ui, 18.0, egui::vec2(6.0, 2.0), |ui| {
+                                    for (i, (seg, col)) in dsp_segments.iter().enumerate() {
+                                        if i > 0 {
+                                            ui.label(
+                                                egui::RichText::new("·")
+                                                    .size(10.0)
+                                                    .monospace()
+                                                    .color(TEXT_MUTED),
+                                            );
+                                        }
+                                        ui.label(
+                                            egui::RichText::new(seg)
+                                                .size(10.5)
+                                                .monospace()
+                                                .strong()
+                                                .color(*col),
+                                        );
+                                    }
+                                });
+                            });
+                        });
+
+                        // Row 3: OUT
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(32.0, 18.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new("OUT")
+                                            .size(9.5)
+                                            .monospace()
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                },
+                            );
+                            let rw = ui.available_width().max(40.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(rw);
+                                ui.set_max_width(rw);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&out_summary)
+                                            .size(10.5)
+                                            .monospace()
+                                            .color(if self.status.rate_clamped {
+                                                STATUS_WARN
+                                            } else {
+                                                TEXT_PRIMARY
+                                            }),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        });
+                    });
                 });
 
             ui.add_space(10.0);
@@ -4661,6 +4657,23 @@ impl AudioPlayerApp {
                         self.active_tab = CenterTab::MultiChannel;
                     }
                 }
+
+                let active_dsp_plugins = self
+                    .plugin_registry
+                    .active_dsp_names(&self.config.plugins);
+                if !active_dsp_plugins.is_empty() {
+                    let plg_lbl = format!("PLUGINS · {}", active_dsp_plugins.len());
+                    let plg_tip = format!(
+                        "Active DSP Plugins: {}. Click to open Plugin Rack.",
+                        active_dsp_plugins.join(", ")
+                    );
+                    if dsp_quick_button(ui, &plg_lbl, Some(STATUS_ACTIVE))
+                        .on_hover_text(plg_tip)
+                        .clicked()
+                    {
+                        self.active_tab = CenterTab::Plugins;
+                    }
+                }
             });
         });
     }
@@ -4716,36 +4729,57 @@ impl AudioPlayerApp {
                     // 03 / Detailed Audio Signal Chain (below the fold, scrollable with fade mask)
                     if !self.status.signal_path.stages.is_empty() {
                         swiss_module(ui, "03", "AUDIO SIGNAL CHAIN", |ui| {
-                            egui::Grid::new("signal_path_grid")
-                                .num_columns(3)
-                                .spacing([SPACE_MD, 6.0])
-                                .show(ui, |ui| {
-                                    for stage in &self.status.signal_path.stages {
-                                        let dot_col = if stage.lossless {
-                                            STATUS_ACTIVE
-                                        } else {
-                                            STATUS_WARN
-                                        };
-                                        ui.label(egui::RichText::new("■").size(8.0).color(dot_col));
-                                        ui.label(
-                                            egui::RichText::new(stage.title.to_uppercase())
-                                                .size(10.5)
-                                                .strong()
-                                                .monospace()
-                                                .color(TEXT_PRIMARY),
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                for stage in &self.status.signal_path.stages {
+                                    let dot_col = if stage.lossless {
+                                        STATUS_ACTIVE
+                                    } else {
+                                        STATUS_WARN
+                                    };
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing.x = SPACE_SM;
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(14.0, 18.0),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    egui::RichText::new("■")
+                                                        .size(8.0)
+                                                        .color(dot_col),
+                                                );
+                                            },
                                         );
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(&stage.detail)
-                                                    .size(11.0)
-                                                    .monospace()
-                                                    .color(TEXT_SECONDARY),
-                                            )
-                                            .wrap(),
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(132.0, 18.0),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(stage.title.to_uppercase())
+                                                        .size(10.5)
+                                                        .strong()
+                                                        .monospace()
+                                                        .color(TEXT_PRIMARY),
+                                                );
+                                            },
                                         );
-                                        ui.end_row();
-                                    }
-                                });
+                                        let rw = ui.available_width().max(40.0);
+                                        ui.vertical(|ui| {
+                                            ui.set_width(rw);
+                                            ui.set_max_width(rw);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&stage.detail)
+                                                        .size(11.0)
+                                                        .monospace()
+                                                        .color(TEXT_SECONDARY),
+                                                )
+                                                .wrap(),
+                                            );
+                                        });
+                                    });
+                                }
+                            });
                         });
                     }
                     ui.add_space(20.0);
@@ -4801,24 +4835,13 @@ impl AudioPlayerApp {
             });
 
         // Subtle fade masks when center stage content scrolls beyond the viewport (P0.5)
-        let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
-        let top_fade = if scroll_out.state.offset.y > 4.0 { 16.0 } else { 0.0 };
-        let bot_fade = if max_scroll - scroll_out.state.offset.y > 4.0 {
-            24.0
-        } else {
-            0.0
-        };
-        paint_vertical_fade_mask(
-            ui.painter(),
-            scroll_out.inner_rect,
-            BG_CHASSIS,
-            top_fade,
-            bot_fade,
-        );
+        apply_scroll_fade_masks(ui, &scroll_out);
     }
 
     fn render_upsampler_dsd_tab(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
+        const DSP_LBL_W: f32 = 118.0;
+        let scroll_out = egui::ScrollArea::vertical()
+            .id_salt("upsampler_dsd_scroll")
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 let mut changed = false;
@@ -4842,13 +4865,12 @@ impl AudioPlayerApp {
                         );
                         ui.add_space(SPACE_MD);
 
-                        egui::Grid::new("upsampler_controls_grid")
-                            .num_columns(2)
-                            .spacing([SPACE_LG, SPACE_MD])
-                            .show(ui, |ui| {
-                                ui.label(swiss_kicker("MODE", INK_MUTE));
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(SPACE_SM, SPACE_SM);
+                        settings_row(ui, DSP_LBL_W, "MODE", |ui| {
+                            flow_row(
+                                ui,
+                                CONTROL_H_COMPACT,
+                                egui::vec2(SPACE_SM, SPACE_SM),
+                                |ui| {
                                     let modes = [
                                         (UpsampleMode::Bypass, "BYPASS (BIT-PERFECT)"),
                                         (UpsampleMode::Factor2x, "2× INTEGER"),
@@ -4878,14 +4900,18 @@ impl AudioPlayerApp {
                                         self.config.upsample_mode = UpsampleMode::Fixed(192_000);
                                         changed = true;
                                     }
-                                });
-                                ui.end_row();
+                                },
+                            );
+                        });
+                        ui.add_space(SPACE_MD);
 
-                                if let UpsampleMode::Fixed(cur_rate) = self.config.upsample_mode {
-                                    ui.label(swiss_kicker("TARGET RATE", INK_MUTE));
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing =
-                                            egui::vec2(SPACE_SM, SPACE_SM);
+                        if let UpsampleMode::Fixed(cur_rate) = self.config.upsample_mode {
+                            settings_row(ui, DSP_LBL_W, "TARGET RATE", |ui| {
+                                flow_row(
+                                    ui,
+                                    CONTROL_H_COMPACT,
+                                    egui::vec2(SPACE_SM, SPACE_SM),
+                                    |ui| {
                                         for &(rate, lbl) in &STANDARD_SAMPLE_RATES {
                                             if toggle_chip(ui, lbl, cur_rate == rate, BRASS)
                                                 .clicked()
@@ -4895,62 +4921,69 @@ impl AudioPlayerApp {
                                                 changed = true;
                                             }
                                         }
-                                    });
-                                    ui.end_row();
-                                }
+                                    },
+                                );
+                            });
+                            ui.add_space(SPACE_MD);
+                        }
 
-                                ui.label(swiss_kicker("FILTER QUALITY", INK_MUTE));
-                                egui::ComboBox::from_id_salt("resampler_quality")
-                                    .width(250.0)
-                                    .selected_text(self.config.resampler_quality.label())
-                                    .show_ui(ui, |ui| {
-                                        for q in [
-                                            ResamplerQuality::Fast,
-                                            ResamplerQuality::High,
-                                            ResamplerQuality::Audiophile,
-                                            ResamplerQuality::Reference,
-                                        ] {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut self.config.resampler_quality,
-                                                    q,
-                                                    q.label(),
-                                                )
-                                                .changed()
-                                            {
-                                                changed = true;
-                                            }
+                        settings_row(ui, DSP_LBL_W, "FILTER QUALITY", |ui| {
+                            egui::ComboBox::from_id_salt("resampler_quality")
+                                .width(ui.available_width().min(250.0))
+                                .selected_text(self.config.resampler_quality.label())
+                                .show_ui(ui, |ui| {
+                                    for q in [
+                                        ResamplerQuality::Fast,
+                                        ResamplerQuality::High,
+                                        ResamplerQuality::Audiophile,
+                                        ResamplerQuality::Reference,
+                                    ] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.resampler_quality,
+                                                q,
+                                                q.label(),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
                                         }
-                                    });
-                                ui.end_row();
+                                    }
+                                });
+                        });
+                        ui.add_space(SPACE_MD);
 
-                                ui.label(swiss_kicker("ROLL-OFF", INK_MUTE));
-                                egui::ComboBox::from_id_salt("filter_rolloff")
-                                    .width(250.0)
-                                    .selected_text(self.config.filter_rolloff.label())
-                                    .show_ui(ui, |ui| {
-                                        for r in [
-                                            FilterRolloff::Sharp,
-                                            FilterRolloff::Balanced,
-                                            FilterRolloff::Gentle,
-                                        ] {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut self.config.filter_rolloff,
-                                                    r,
-                                                    r.label(),
-                                                )
-                                                .changed()
-                                            {
-                                                changed = true;
-                                            }
+                        settings_row(ui, DSP_LBL_W, "ROLL-OFF", |ui| {
+                            egui::ComboBox::from_id_salt("filter_rolloff")
+                                .width(ui.available_width().min(250.0))
+                                .selected_text(self.config.filter_rolloff.label())
+                                .show_ui(ui, |ui| {
+                                    for r in [
+                                        FilterRolloff::Sharp,
+                                        FilterRolloff::Balanced,
+                                        FilterRolloff::Gentle,
+                                    ] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.filter_rolloff,
+                                                r,
+                                                r.label(),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
                                         }
-                                    });
-                                ui.end_row();
+                                    }
+                                });
+                        });
+                        ui.add_space(SPACE_MD);
 
-                                ui.label(swiss_kicker("HEADROOM", INK_MUTE));
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(SPACE_MD, SPACE_SM);
+                        settings_row(ui, DSP_LBL_W, "HEADROOM", |ui| {
+                            flow_row(
+                                ui,
+                                CONTROL_H_COMPACT,
+                                egui::vec2(SPACE_MD, SPACE_SM),
+                                |ui| {
                                     if ui
                                         .add(
                                             egui::Slider::new(
@@ -4973,9 +5006,9 @@ impl AudioPlayerApp {
                                     {
                                         changed = true;
                                     }
-                                });
-                                ui.end_row();
-                            });
+                                },
+                            );
+                        });
                     },
                 );
 
@@ -4998,13 +5031,12 @@ impl AudioPlayerApp {
                         );
                         ui.add_space(SPACE_MD);
 
-                        egui::Grid::new("dsd_controls_grid")
-                            .num_columns(2)
-                            .spacing([SPACE_LG, SPACE_MD])
-                            .show(ui, |ui| {
-                                ui.label(swiss_kicker("OUTPUT MODE", INK_MUTE));
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(SPACE_SM, SPACE_SM);
+                        settings_row(ui, DSP_LBL_W, "OUTPUT MODE", |ui| {
+                            flow_row(
+                                ui,
+                                CONTROL_H_COMPACT,
+                                egui::vec2(SPACE_SM, SPACE_SM),
+                                |ui| {
                                     for mode in [
                                         DsdOutputMode::Pcm88k,
                                         DsdOutputMode::Pcm176k,
@@ -5024,14 +5056,18 @@ impl AudioPlayerApp {
                                             auto_vol_changed = true;
                                         }
                                     }
-                                });
-                                ui.end_row();
+                                },
+                            );
+                        });
 
-                                if self.config.dsd.output_mode != DsdOutputMode::DoP {
-                                    ui.label(swiss_kicker("ULTRASONIC LPF", INK_MUTE));
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing =
-                                            egui::vec2(SPACE_SM, SPACE_SM);
+                        if self.config.dsd.output_mode != DsdOutputMode::DoP {
+                            ui.add_space(SPACE_MD);
+                            settings_row(ui, DSP_LBL_W, "ULTRASONIC LPF", |ui| {
+                                flow_row(
+                                    ui,
+                                    CONTROL_H_COMPACT,
+                                    egui::vec2(SPACE_SM, SPACE_SM),
+                                    |ui| {
                                         for &hz in &[24_000u32, 30_000, 40_000, 50_000] {
                                             let lbl = format!("{} kHz", hz / 1000);
                                             if toggle_chip(
@@ -5046,23 +5082,24 @@ impl AudioPlayerApp {
                                                 changed = true;
                                             }
                                         }
-                                    });
-                                    ui.end_row();
+                                    },
+                                );
+                            });
 
-                                    ui.label(swiss_kicker("SACD GAIN", INK_MUTE));
-                                    if ui
-                                        .checkbox(
-                                            &mut self.config.dsd.gain_boost_6db,
-                                            "+6 dB SACD Gain Compensation (matches PCM 0 dBFS reference level)",
-                                        )
-                                        .changed()
-                                    {
-                                        changed = true;
-                                        auto_vol_changed = true;
-                                    }
-                                    ui.end_row();
+                            ui.add_space(SPACE_MD);
+                            settings_row(ui, DSP_LBL_W, "SACD GAIN", |ui| {
+                                if ui
+                                    .checkbox(
+                                        &mut self.config.dsd.gain_boost_6db,
+                                        "+6 dB SACD Gain Compensation (matches PCM 0 dBFS reference level)",
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                    auto_vol_changed = true;
                                 }
                             });
+                        }
 
                         if self.config.dsd.output_mode == DsdOutputMode::DoP {
                             ui.add_space(SPACE_MD);
@@ -5104,13 +5141,12 @@ impl AudioPlayerApp {
                         );
                         ui.add_space(SPACE_MD);
 
-                        egui::Grid::new("auto_volume_controls_grid")
-                            .num_columns(2)
-                            .spacing([SPACE_LG, SPACE_MD])
-                            .show(ui, |ui| {
-                                ui.label(swiss_kicker("MODE", INK_MUTE));
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(SPACE_SM, SPACE_SM);
+                        settings_row(ui, DSP_LBL_W, "MODE", |ui| {
+                            flow_row(
+                                ui,
+                                CONTROL_H_COMPACT,
+                                egui::vec2(SPACE_SM, SPACE_SM),
+                                |ui| {
                                     for (mode, lbl, accent) in [
                                         (AutoVolumeMode::Off, "OFF", INK),
                                         (AutoVolumeMode::Song, "SONG (PER TRACK)", MINT),
@@ -5133,76 +5169,77 @@ impl AudioPlayerApp {
                                             auto_vol_changed = true;
                                         }
                                     }
-                                });
-                                ui.end_row();
+                                },
+                            );
+                        });
+                        ui.add_space(SPACE_MD);
 
-                                ui.label(swiss_kicker("TARGET LEVEL", INK_MUTE));
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = SPACE_SM;
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing =
-                                            egui::vec2(SPACE_SM, SPACE_SM);
-                                        for &(lufs, lbl) in &[
-                                            (-23.0_f32, "-23 LUFS (EBU R128)"),
-                                            (-18.0_f32, "-18 LUFS (REPLAYGAIN)"),
-                                            (-16.0_f32, "-16 LUFS (AUDIOPHILE)"),
-                                            (-14.0_f32, "-14 LUFS (STREAMING)"),
-                                        ] {
-                                            let is_sel =
-                                                (self.config.auto_volume.target_lufs - lufs).abs()
-                                                    < 0.15;
-                                            if toggle_chip(ui, lbl, is_sel, SIGNAL).clicked() {
-                                                self.config.auto_volume.target_lufs = lufs;
-                                                changed = true;
-                                                auto_vol_changed = true;
-                                            }
-                                        }
-                                    });
-                                    ui.horizontal(|ui| {
-                                        if ui
-                                            .add(
-                                                egui::Slider::new(
-                                                    &mut self.config.auto_volume.target_lufs,
-                                                    -24.0..=-10.0,
-                                                )
-                                                .suffix(" LUFS")
-                                                .fixed_decimals(1),
-                                            )
-                                            .changed()
-                                        {
+                        settings_row(ui, DSP_LBL_W, "TARGET LEVEL", |ui| {
+                            flow_row(
+                                ui,
+                                CONTROL_H_COMPACT,
+                                egui::vec2(SPACE_SM, SPACE_SM),
+                                |ui| {
+                                    for &(lufs, lbl) in &[
+                                        (-23.0_f32, "-23 LUFS (EBU R128)"),
+                                        (-18.0_f32, "-18 LUFS (REPLAYGAIN)"),
+                                        (-16.0_f32, "-16 LUFS (AUDIOPHILE)"),
+                                        (-14.0_f32, "-14 LUFS (STREAMING)"),
+                                    ] {
+                                        let is_sel =
+                                            (self.config.auto_volume.target_lufs - lufs).abs()
+                                                < 0.15;
+                                        if toggle_chip(ui, lbl, is_sel, SIGNAL).clicked() {
+                                            self.config.auto_volume.target_lufs = lufs;
                                             changed = true;
                                             auto_vol_changed = true;
                                         }
-                                    });
-                                });
-                                ui.end_row();
-
-                                ui.label(swiss_kicker("PROTECTION", INK_MUTE));
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = SPACE_XS;
-                                    if ui
-                                        .checkbox(
-                                            &mut self.config.auto_volume.prevent_clipping,
-                                            "Prevent Clipping (cap positive boost at -1.0 dBFS peak ceiling)",
-                                        )
-                                        .changed()
-                                    {
-                                        changed = true;
-                                        auto_vol_changed = true;
                                     }
-                                    if ui
-                                        .checkbox(
-                                            &mut self.config.auto_volume.prefer_replaygain_tags,
-                                            "Prefer Embedded ReplayGain / R128 Tags when available",
+                                },
+                            );
+                            ui.add_space(SPACE_SM);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(
+                                        egui::Slider::new(
+                                            &mut self.config.auto_volume.target_lufs,
+                                            -24.0..=-10.0,
                                         )
-                                        .changed()
-                                    {
-                                        changed = true;
-                                        auto_vol_changed = true;
-                                    }
-                                });
-                                ui.end_row();
+                                        .suffix(" LUFS")
+                                        .fixed_decimals(1),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                    auto_vol_changed = true;
+                                }
                             });
+                        });
+                        ui.add_space(SPACE_MD);
+
+                        settings_row(ui, DSP_LBL_W, "PROTECTION", |ui| {
+                            ui.spacing_mut().item_spacing.y = SPACE_XS;
+                            if ui
+                                .checkbox(
+                                    &mut self.config.auto_volume.prevent_clipping,
+                                    "Prevent Clipping (cap positive boost at -1.0 dBFS peak ceiling)",
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                                auto_vol_changed = true;
+                            }
+                            if ui
+                                .checkbox(
+                                    &mut self.config.auto_volume.prefer_replaygain_tags,
+                                    "Prefer Embedded ReplayGain / R128 Tags when available",
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                                auto_vol_changed = true;
+                            }
+                        });
 
                         ui.add_space(SPACE_MD);
 
@@ -5279,48 +5316,40 @@ impl AudioPlayerApp {
                                     (format!("{:+.1} dB", av.applied_gain_db), MINT)
                                 };
 
-                                egui::Grid::new("auto_vol_telemetry_grid")
-                                    .num_columns(2)
-                                    .spacing([SPACE_LG, SPACE_XS])
-                                    .show(ui, |ui| {
-                                        ui.label(swiss_kicker("STATUS", INK_MUTE));
-                                        ui.label(
-                                            egui::RichText::new(status_txt)
-                                                .size(11.0)
-                                                .monospace()
-                                                .strong()
-                                                .color(status_col),
-                                        );
-                                        ui.end_row();
-
-                                        ui.label(swiss_kicker("MEASURED", INK_MUTE));
-                                        ui.label(
-                                            egui::RichText::new(meas_txt)
-                                                .size(11.0)
-                                                .monospace()
-                                                .color(INK),
-                                        );
-                                        ui.end_row();
-
-                                        ui.label(swiss_kicker("APPLIED GAIN", INK_MUTE));
-                                        ui.label(
-                                            egui::RichText::new(gain_txt)
-                                                .size(11.5)
-                                                .monospace()
-                                                .strong()
-                                                .color(gain_col),
-                                        );
-                                        ui.end_row();
-
-                                        ui.label(swiss_kicker("SOURCE", INK_MUTE));
-                                        ui.label(
-                                            egui::RichText::new(&av.source_label)
-                                                .size(11.0)
-                                                .monospace()
-                                                .color(INK_DIM),
-                                        );
-                                        ui.end_row();
-                                    });
+                                let rows = [
+                                    ("STATUS", status_txt, status_col, true, 11.0_f32),
+                                    ("MEASURED", meas_txt, INK, false, 11.0),
+                                    ("APPLIED GAIN", gain_txt, gain_col, true, 11.5),
+                                    ("SOURCE", av.source_label.clone(), INK_DIM, false, 11.0),
+                                ];
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = SPACE_XS;
+                                    for (k, v, col, strong, sz) in rows {
+                                        ui.horizontal_top(|ui| {
+                                            ui.spacing_mut().item_spacing.x = SPACE_LG;
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(96.0, 18.0),
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(swiss_kicker(k, INK_MUTE));
+                                                },
+                                            );
+                                            let rw = ui.available_width().max(40.0);
+                                            ui.vertical(|ui| {
+                                                ui.set_width(rw);
+                                                ui.set_max_width(rw);
+                                                let mut rt = egui::RichText::new(v)
+                                                    .size(sz)
+                                                    .monospace()
+                                                    .color(col);
+                                                if strong {
+                                                    rt = rt.strong();
+                                                }
+                                                ui.add(egui::Label::new(rt).wrap());
+                                            });
+                                        });
+                                    }
+                                });
                             });
                     },
                 );
@@ -5336,10 +5365,14 @@ impl AudioPlayerApp {
                     self.trigger_auto_volume(None, false);
                 }
             });
+
+        apply_scroll_fade_masks(ui, &scroll_out);
     }
 
     fn render_multichannel_tab(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
+        const MC_LBL_W: f32 = 172.0;
+        let scroll_out = egui::ScrollArea::vertical()
+            .id_salt("multichannel_scroll")
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 let mut changed = false;
@@ -5361,13 +5394,12 @@ impl AudioPlayerApp {
                         );
                         ui.add_space(SPACE_MD);
 
-                        egui::Grid::new("downmix_grid")
-                            .num_columns(2)
-                            .spacing([SPACE_LG, SPACE_MD])
-                            .show(ui, |ui| {
-                                ui.label(swiss_kicker("ROUTING MODE", INK_MUTE));
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(SPACE_SM, SPACE_SM);
+                        settings_row(ui, MC_LBL_W, "ROUTING MODE", |ui| {
+                            flow_row(
+                                ui,
+                                CONTROL_H_COMPACT,
+                                egui::vec2(SPACE_SM, SPACE_SM),
+                                |ui| {
                                     for mode in [
                                         DownmixMode::Auto,
                                         DownmixMode::NativePassthrough,
@@ -5386,41 +5418,50 @@ impl AudioPlayerApp {
                                             changed = true;
                                         }
                                     }
-                                });
-                                ui.end_row();
+                                },
+                            );
+                        });
+                        ui.add_space(SPACE_MD);
 
-                                ui.label(swiss_kicker("CENTER MIX (ITU −3 dB)", INK_MUTE));
-                                if ui
-                                    .add(
-                                        egui::Slider::new(
-                                            &mut self.config.multichannel.center_gain_db,
-                                            -9.0..=3.0,
-                                        )
-                                        .suffix(" dB")
-                                        .fixed_decimals(1),
+                        settings_row(ui, MC_LBL_W, "CENTER MIX (ITU −3 dB)", |ui| {
+                            if ui
+                                .add(
+                                    egui::Slider::new(
+                                        &mut self.config.multichannel.center_gain_db,
+                                        -9.0..=3.0,
                                     )
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                                ui.end_row();
+                                    .suffix(" dB")
+                                    .fixed_decimals(1),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        ui.add_space(SPACE_MD);
 
-                                ui.label(swiss_kicker("SURROUND MIX (ITU −3 dB)", INK_MUTE));
-                                if ui
-                                    .add(
-                                        egui::Slider::new(
-                                            &mut self.config.multichannel.surround_gain_db,
-                                            -12.0..=3.0,
-                                        )
-                                        .suffix(" dB")
-                                        .fixed_decimals(1),
+                        settings_row(ui, MC_LBL_W, "SURROUND MIX (ITU −3 dB)", |ui| {
+                            if ui
+                                .add(
+                                    egui::Slider::new(
+                                        &mut self.config.multichannel.surround_gain_db,
+                                        -12.0..=3.0,
                                     )
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                                ui.end_row();
+                                    .suffix(" dB")
+                                    .fixed_decimals(1),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        ui.add_space(SPACE_MD);
 
+                        let full_w = ui.available_width();
+                        if full_w < MC_LBL_W + 210.0 {
+                            ui.vertical(|ui| {
+                                ui.set_width(full_w);
+                                ui.spacing_mut().item_spacing.y = 6.0;
                                 if ui
                                     .checkbox(
                                         &mut self.config.multichannel.include_lfe_in_downmix,
@@ -5444,23 +5485,62 @@ impl AudioPlayerApp {
                                 {
                                     changed = true;
                                 }
-                                ui.end_row();
-
-                                ui.label(swiss_kicker("SPATIAL CROSSFEED", INK_MUTE));
-                                if ui
-                                    .add(
-                                        egui::Slider::new(
-                                            &mut self.config.multichannel.crossfeed_amount,
-                                            0.0..=0.50,
-                                        )
-                                        .fixed_decimals(2),
-                                    )
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                                ui.end_row();
                             });
+                        } else {
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = SPACE_LG;
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(MC_LBL_W, CONTROL_H_COMPACT),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .checkbox(
+                                                &mut self.config.multichannel.include_lfe_in_downmix,
+                                                "Include LFE (.1 Subwoofer)",
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                    },
+                                );
+                                let right_w = ui.available_width().max(80.0);
+                                ui.vertical(|ui| {
+                                    ui.set_width(right_w);
+                                    ui.set_max_width(right_w);
+                                    if ui
+                                        .add_enabled(
+                                            self.config.multichannel.include_lfe_in_downmix,
+                                            egui::Slider::new(
+                                                &mut self.config.multichannel.lfe_gain_db,
+                                                -15.0..=0.0,
+                                            )
+                                            .suffix(" dB")
+                                            .fixed_decimals(1),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                });
+                            });
+                        }
+                        ui.add_space(SPACE_MD);
+
+                        settings_row(ui, MC_LBL_W, "SPATIAL CROSSFEED", |ui| {
+                            if ui
+                                .add(
+                                    egui::Slider::new(
+                                        &mut self.config.multichannel.crossfeed_amount,
+                                        0.0..=0.50,
+                                    )
+                                    .fixed_decimals(2),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
                     },
                 );
 
@@ -5596,45 +5676,48 @@ impl AudioPlayerApp {
                         .send(AudioCommand::SetChannelMuteSolo(self.mute_solo.clone()));
                 }
             });
+
+        apply_scroll_fade_masks(ui, &scroll_out);
     }
 
     fn render_eq_tab(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
 
-        egui::ScrollArea::vertical()
+        let scroll_out = egui::ScrollArea::vertical()
+            .id_salt("eq_tab_scroll")
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 swiss_module(ui, "01", "10-BAND 64-BIT BIQUAD EQUALIZER", |ui| {
-                    egui::Grid::new("eq_controls_grid")
-                        .num_columns(2)
-                        .spacing([SPACE_LG, SPACE_SM])
-                        .show(ui, |ui| {
-                            ui.label(swiss_kicker("MASTER EQ", INK_MUTE));
-                            let eq_on = self.config.eq.enabled;
-                            if ui
-                                .checkbox(
-                                    &mut self.config.eq.enabled,
-                                    egui::RichText::new(if eq_on {
-                                        "ENGAGED (64-BIT BIQUAD ACTIVE)"
-                                    } else {
-                                        "BYPASSED (BIT-TRANSPARENT)"
-                                    })
-                                    .size(11.0)
-                                    .monospace()
-                                    .strong()
-                                    .color(if eq_on { SIGNAL } else { INK_DIM }),
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                            ui.end_row();
+                    settings_row(ui, 96.0, "MASTER EQ", |ui| {
+                        let eq_on = self.config.eq.enabled;
+                        if ui
+                            .checkbox(
+                                &mut self.config.eq.enabled,
+                                egui::RichText::new(if eq_on {
+                                    "ENGAGED (64-BIT BIQUAD ACTIVE)"
+                                } else {
+                                    "BYPASSED (BIT-TRANSPARENT)"
+                                })
+                                .size(11.0)
+                                .monospace()
+                                .strong()
+                                .color(if eq_on { SIGNAL } else { INK_DIM }),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    });
+                    ui.add_space(SPACE_SM);
 
-                            ui.label(swiss_kicker("PRESET", INK_MUTE));
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(SPACE_SM, SPACE_SM);
+                    settings_row(ui, 96.0, "PRESET", |ui| {
+                        flow_row(
+                            ui,
+                            CONTROL_H_COMPACT,
+                            egui::vec2(SPACE_SM, SPACE_SM),
+                            |ui| {
                                 egui::ComboBox::from_id_salt("eq_preset_box")
-                                    .width(185.0)
+                                    .width(ui.available_width().min(185.0))
                                     .selected_text(&self.config.eq.preset_name)
                                     .show_ui(ui, |ui| {
                                         for &(name, preamp, bands) in EqSettings::presets() {
@@ -5659,9 +5742,9 @@ impl AudioPlayerApp {
                                     self.config.eq.preset_name = "Flat".into();
                                     changed = true;
                                 }
-                            });
-                            ui.end_row();
-                        });
+                            },
+                        );
+                    });
 
                     ui.add_space(SPACE_MD);
 
@@ -5763,1886 +5846,625 @@ impl AudioPlayerApp {
                 });
             });
 
+        apply_scroll_fade_masks(ui, &scroll_out);
+
         if changed {
             self.push_config();
         }
     }
 
-    fn create_wrapped_top_playlist(&mut self, report: &WrappedReport) {
-        let entries = resolve_top_playlist_entries(report, &self.library);
-        if entries.is_empty() {
-            let msg = if report.is_sample {
-                "NO LOCAL TRACKS MATCH ILLUSTRATIVE SAMPLE — PLAY YOUR MUSIC TO BUILD A TOP PLAYLIST"
-            } else {
-                "NO MATCHING LOCAL FILES FOUND IN PLAYLISTS FOR THESE ARCHIVE TRACKS"
-            };
-            self.show_toast(msg, true);
-            return;
-        }
-        let target_name = format!("Wrapped · {} Top {}", report.period_label, entries.len());
-        let existing_id = self
-            .library
-            .playlists
-            .iter()
-            .find(|p| p.name.eq_ignore_ascii_case(&target_name))
-            .map(|p| p.id.clone());
-        let count = entries.len();
-        if let Some(pid) = existing_id {
-            if let Some(pl) = self.library.get_mut(&pid) {
-                pl.tracks = entries;
-            }
-            self.library.active_id = pid;
-        } else {
-            self.library.create_playlist(&target_name, entries);
-        }
-        self.library.save();
-        self.show_toast(
-            format!("SAVED PLAYLIST · {} ({} TRACKS)", target_name.to_uppercase(), count),
-            false,
-        );
-    }
-
-    fn export_wrapped_bundle_dialog(&mut self) {
+    fn import_plugin_json_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
-            .set_title("Export Sonora Wrapped Sync Archive")
-            .set_file_name("sonora-wrapped-sync.json")
-            .add_filter("Sonora Sync Archive", &["json"])
-            .save_file()
-        {
-            let json = self.wrapped.export_bundle_json();
-            match std::fs::write(&path, json) {
-                Ok(_) => self.show_toast(
-                    format!(
-                        "EXPORTED SYNC ARCHIVE · {}",
-                        path.file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("sonora-wrapped-sync.json")
-                    ),
-                    false,
-                ),
-                Err(e) => self.show_toast(format!("EXPORT FAILED · {}", e), true),
-            }
-        }
-    }
-
-    fn import_wrapped_bundle_dialog(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Import & Merge Sonora Wrapped Archive")
-            .add_filter("Sonora Sync Archive", &["json"])
+            .set_title("Import Sonora Plugin Manifest")
+            .add_filter("Plugin Manifest", &["json"])
             .pick_file()
         {
             match std::fs::read_to_string(&path) {
-                Ok(raw) => match self.wrapped.import_bundle_json(&raw) {
-                    Ok(sum) => {
-                        self.wrapped_sample_preview = false;
+                Ok(raw) => match self.plugin_registry.import_manifest_json(&raw) {
+                    Ok(m) => {
+                        self.config.plugins.ensure_in_order(&m.id);
+                        self.push_config();
+                        self.engine.send(AudioCommand::ReloadPlugins);
                         self.show_toast(
-                            format!(
-                                "MERGED {} (+{} ADDED / {} UPDATED)",
-                                sum.peer_name.to_uppercase(),
-                                sum.added_events,
-                                sum.updated_events
-                            ),
+                            format!("INSTALLED PLUGIN · {}", m.name.to_uppercase()),
                             false,
                         );
                     }
-                    Err(err) => self.show_toast(format!("IMPORT FAILED · {}", err), true),
+                    Err(err) => self.show_toast(format!("PLUGIN IMPORT FAILED · {}", err), true),
                 },
-                Err(e) => self.show_toast(format!("READ FAILED · {}", e), true),
+                Err(err) => self.show_toast(format!("READ FAILED · {}", err), true),
             }
         }
     }
 
-    fn resolve_wrapped_top_art(
-        &mut self,
-        ctx: &egui::Context,
-        report: &WrappedReport,
-    ) -> Option<egui::TextureHandle> {
-        let top0 = report.top_tracks.first()?;
-        let t_key = top0.title.trim().to_ascii_lowercase();
-        let a_key = top0.artist.trim().to_ascii_lowercase();
-
-        let matched_path = self.library.playlists.iter().find_map(|pl| {
-            pl.tracks.iter().find_map(|tr| {
-                if tr.title.trim().eq_ignore_ascii_case(&t_key)
-                    && (a_key.is_empty() || tr.artist.trim().eq_ignore_ascii_case(&a_key))
-                {
-                    Some(tr.path.clone())
-                } else {
-                    None
+    fn import_plugin_folder_dialog(&mut self) {
+        if let Some(dir) = rfd::FileDialog::new()
+            .set_title("Install Plugin Folder (containing manifest.json)")
+            .pick_folder()
+        {
+            match self.plugin_registry.import_plugin_folder(&dir) {
+                Ok(m) => {
+                    self.config.plugins.ensure_in_order(&m.id);
+                    self.push_config();
+                    self.engine.send(AudioCommand::ReloadPlugins);
+                    self.show_toast(
+                        format!("INSTALLED PLUGIN · {}", m.name.to_uppercase()),
+                        false,
+                    );
                 }
-            })
-        })?;
-
-        if let Some((ref cached_p, ref tex)) = self.wrapped_top_art_cache {
-            if cached_p == &matched_path {
-                return Some(tex.clone());
+                Err(err) => self.show_toast(format!("FOLDER INSTALL FAILED · {}", err), true),
             }
         }
-
-        let info = probe_track_info(&matched_path);
-        if let Some(bytes) = info.album_art {
-            if let Ok(img) = image::load_from_memory(&bytes) {
-                let rgba = img.to_rgba8();
-                let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                    [rgba.width() as usize, rgba.height() as usize],
-                    rgba.as_raw(),
-                );
-                let tex = ctx.load_texture(
-                    "wrapped_top_art",
-                    color_image,
-                    egui::TextureOptions::LINEAR,
-                );
-                self.wrapped_top_art_cache = Some((matched_path, tex.clone()));
-                return Some(tex);
-            }
-        }
-
-        if let Some(spec) = demo_spec_for_path(&matched_path) {
-            let (w, h, rgba) = generate_swiss_cover_rgba(spec.cover_variant);
-            let color_image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-            let tex = ctx.load_texture(
-                "wrapped_top_art",
-                color_image,
-                egui::TextureOptions::LINEAR,
-            );
-            self.wrapped_top_art_cache = Some((matched_path, tex.clone()));
-            return Some(tex);
-        }
-
-        None
     }
 
-    fn render_wrapped_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        let year = chrono::Datelike::year(&chrono::Local::now());
-        let edition = self.wrapped.edition_window();
-        let report = self
-            .wrapped
-            .report(self.wrapped_period, self.wrapped_sample_preview);
-        let sync_status = self.wrapped.sync_status_snapshot();
-        let peers_online = !sync_status.discovered_peers.is_empty();
+    fn open_plugins_folder(&mut self) {
+        let dir = self.plugin_registry.plugins_dir().to_path_buf();
+        let _ = std::fs::create_dir_all(&dir);
+        #[cfg(target_os = "windows")]
+        let res = std::process::Command::new("explorer").arg(&dir).spawn();
+        #[cfg(target_os = "macos")]
+        let res = std::process::Command::new("open").arg(&dir).spawn();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let res = std::process::Command::new("xdg-open").arg(&dir).spawn();
+        if let Err(err) = res {
+            self.show_toast(format!("OPEN FOLDER FAILED · {}", err), true);
+        }
+    }
 
-        let avail_w = ui.available_width();
-        let col_w = avail_w.min(840.0);
-        let side_pad = ((avail_w - col_w) * 0.5).max(0.0);
+    fn render_plugins_tab(&mut self, ui: &mut egui::Ui) {
+        if self.plugins_snapshot.is_none()
+            || self.plugins_snapshot_dirty
+            || self.plugins_snapshot_at.elapsed() >= Duration::from_secs(2)
+        {
+            self.plugins_snapshot = Some(self.plugin_registry.ui_snapshot(&self.config.plugins));
+            self.plugins_snapshot_dirty = false;
+            self.plugins_snapshot_at = Instant::now();
+        }
+        let snap = self.plugins_snapshot.take().unwrap();
+        let mut config_changed = false;
+        let mut reload_audio = false;
+        let mut delete_id: Option<String> = None;
+        let mut move_req: Option<(String, i32)> = None;
+        let mut reset_id: Option<String> = None;
+        let mut do_reload = false;
+        let mut do_install_pack = false;
+        let mut do_import_json = false;
+        let mut do_import_folder = false;
+        let mut do_open_folder = false;
+        let mut do_scaffold = false;
 
         let scroll_out = egui::ScrollArea::vertical()
-            .id_salt("wrapped_center_scroll")
-            .auto_shrink([false, false])
+            .id_salt("plugins_tab_scroll")
+            .auto_shrink([false; 2])
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if side_pad > 0.5 {
-                        ui.add_space(side_pad);
-                    }
-                    ui.allocate_ui(egui::vec2(col_w, 0.0), |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(col_w);
-                            ui.spacing_mut().item_spacing.y = 12.0;
+                // ── 01 / Plugin Host Control Bar ──
+                swiss_module(
+                    ui,
+                    "01",
+                    "CUSTOM PLUGIN HOST · 64-BIT DSP RACK & EXTENSIONS",
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(
+                                    "Load self-contained plugin folders (manifest.json) for real-time 64-bit DSP graphs, native C-ABI .dll/.so processors, custom lyrics providers, and playback hooks. Bypassed automatically during bit-exact DoP.",
+                                )
+                                .size(12.0)
+                                .color(INK_DIM),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(SPACE_SM);
 
-                            // ── Period & View Mode Header Strip ──────────────────────────────
-                            let narrow_header = col_w < 560.0;
-                            let render_periods = |ui: &mut egui::Ui, app: &mut Self| {
-                                for p in [
-                                    WrappedPeriod::Last90Days,
-                                    WrappedPeriod::CurrentYear,
-                                    WrappedPeriod::AllTime,
-                                ] {
-                                    if toggle_chip(
-                                        ui,
-                                        &p.chip_label(year),
-                                        app.wrapped_period == p,
-                                        ACCENT_SIGNAL,
+                        // Status telemetry strip
+                        flow_row(
+                            ui,
+                            22.0,
+                            egui::vec2(SPACE_SM, SPACE_XS),
+                            |ui| {
+                                stamp_tag(
+                                    ui,
+                                    &format!("INSTALLED · {}", snap.plugins.len()),
+                                    TEXT_SECONDARY,
+                                );
+                                stamp_tag(
+                                    ui,
+                                    &format!("ACTIVE DSP · {}", snap.active_dsp_count),
+                                    if snap.active_dsp_count > 0 {
+                                        STATUS_ACTIVE
+                                    } else {
+                                        TEXT_MUTED
+                                    },
+                                );
+                                stamp_tag(
+                                    ui,
+                                    &format!("ACTIVE EXT · {}", snap.active_ext_count),
+                                    if snap.active_ext_count > 0 {
+                                        STATUS_ACTIVE
+                                    } else {
+                                        TEXT_MUTED
+                                    },
+                                );
+                            },
+                        );
+
+                        ui.add_space(SPACE_MD);
+
+                        // Action toolbar
+                        flow_row(
+                            ui,
+                            CONTROL_H_COMPACT,
+                            egui::vec2(SPACE_SM, SPACE_SM),
+                            |ui| {
+                                if secondary_button(ui, "↻ RELOAD", None)
+                                    .on_hover_text("Hot-reload all plugins from disk")
+                                    .clicked()
+                                {
+                                    do_reload = true;
+                                }
+                                if secondary_button(ui, "+ STUDIO PACK", Some(STATUS_ACTIVE))
+                                    .on_hover_text(
+                                        "Install 3 editable example plugins (Tube Warmth, Analog Master Bus, Now-Playing Bridge)",
                                     )
                                     .clicked()
+                                {
+                                    do_install_pack = true;
+                                }
+                                if secondary_button(ui, "+ IMPORT FOLDER", None)
+                                    .on_hover_text("Install a plugin folder containing manifest.json (+ optional .dll/.so)")
+                                    .clicked()
+                                {
+                                    do_import_folder = true;
+                                }
+                                if secondary_button(ui, "+ IMPORT JSON", None)
+                                    .on_hover_text("Import a single plugin manifest.json file")
+                                    .clicked()
+                                {
+                                    do_import_json = true;
+                                }
+                                if ghost_button(ui, "OPEN FOLDER", None)
+                                    .on_hover_text(&snap.plugins_dir)
+                                    .clicked()
+                                {
+                                    do_open_folder = true;
+                                }
+                            },
+                        );
+
+                        ui.add_space(SPACE_MD);
+                        h_hairline(ui, BORDER_SUBTLE);
+                        ui.add_space(SPACE_MD);
+
+                        // Quick Scaffold Row
+                        settings_row(ui, 118.0, "NEW TEMPLATE", |ui| {
+                            flow_row(
+                                ui,
+                                CONTROL_H_COMPACT,
+                                egui::vec2(SPACE_SM, SPACE_SM),
+                                |ui| {
+                                    let edit_w = ui.available_width().clamp(120.0, 200.0);
+                                    let resp = ui.add_sized(
+                                        egui::vec2(edit_w, CONTROL_H_COMPACT),
+                                        egui::TextEdit::singleline(&mut self.new_plugin_name_buf)
+                                            .hint_text("e.g. Warm Vinyl EQ"),
+                                    );
+                                    if resp.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                        && !self.new_plugin_name_buf.trim().is_empty()
                                     {
-                                        app.wrapped_period = p;
-                                        app.wrapped_slide_started = Instant::now();
+                                        do_scaffold = true;
                                     }
-                                }
-                            };
-                            let render_views = |ui: &mut egui::Ui, app: &mut Self| {
-                                if toggle_chip(
-                                    ui,
-                                    "STORY FOLIO",
-                                    app.wrapped_view == WrappedViewMode::StoryFolio,
-                                    ACCENT_SIGNAL,
-                                )
-                                .clicked()
-                                {
-                                    app.wrapped_view = WrappedViewMode::StoryFolio;
-                                    app.wrapped_slide_started = Instant::now();
-                                }
 
-                                if toggle_chip(
-                                    ui,
-                                    if peers_online {
-                                        "LEDGER & SYNC · ONLINE"
-                                    } else {
-                                        "LEDGER & SYNC"
-                                    },
-                                    app.wrapped_view == WrappedViewMode::LedgerSync,
-                                    if peers_online {
-                                        STATUS_ACTIVE
-                                    } else {
-                                        ACCENT_SIGNAL
-                                    },
-                                )
-                                .clicked()
-                                {
-                                    app.wrapped_view = WrappedViewMode::LedgerSync;
-                                }
+                                    for (k, lbl) in [
+                                        (PluginKind::Dsp, "DSP"),
+                                        (PluginKind::Extension, "EXT"),
+                                        (PluginKind::Hybrid, "HYBRID"),
+                                    ] {
+                                        if toggle_chip(ui, lbl, self.new_plugin_kind == k, SIGNAL)
+                                            .clicked()
+                                        {
+                                            self.new_plugin_kind = k;
+                                        }
+                                    }
 
-                                if icon_button(
-                                    ui,
-                                    UiIcon::Sync,
-                                    CONTROL_H_COMPACT,
-                                    sync_status.sync_in_progress || peers_online,
-                                    Some(if sync_status.sync_in_progress {
-                                        ACCENT_SIGNAL
-                                    } else {
-                                        STATUS_ACTIVE
-                                    }),
-                                    "Scan local Wi-Fi and sync with paired Sonora devices",
-                                    "Scan and sync Wrapped history",
-                                )
-                                .clicked()
-                                {
-                                    app.wrapped.trigger_sync(None);
-                                }
-                            };
+                                    let can_create = !self.new_plugin_name_buf.trim().is_empty();
+                                    if ui
+                                        .add_enabled_ui(can_create, |ui| {
+                                            secondary_button(ui, "+ CREATE", Some(ACCENT_SIGNAL))
+                                        })
+                                        .inner
+                                        .clicked()
+                                    {
+                                        do_scaffold = true;
+                                    }
+                                },
+                            );
+                        });
+                    },
+                );
 
-                            if narrow_header {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                                    render_periods(ui, self);
-                                });
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                                    render_views(ui, self);
-                                });
+                ui.add_space(SPACE_LG);
+
+                // ── 02 / Installed Plugin Rack ──
+                swiss_module(ui, "02", "INSTALLED PLUGINS · SIGNAL INSERT ORDER", |ui| {
+                    if snap.plugins.is_empty() {
+                        styled_sub_group(ui).fill(BG_WELL).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(
+                                        "No custom plugins installed yet. Click '+ STUDIO PACK' above for 3 ready-to-use editable plugins, or scaffold a new template.",
+                                    )
+                                    .size(12.0)
+                                    .color(TEXT_SECONDARY),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    } else {
+                        let total = snap.plugins.len();
+                        for (idx, plugin) in snap.plugins.iter().enumerate() {
+                            let is_err = plugin.error.is_some();
+                            let border_col = if is_err {
+                                STATUS_DANGER
+                            } else if plugin.enabled {
+                                STATUS_ACTIVE
                             } else {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    render_periods(ui, self);
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
+                                BORDER_SUBTLE
+                            };
+
+                            styled_sub_group(ui)
+                                .fill(BG_WELL)
+                                .stroke(egui::Stroke::new(1.0_f32, border_col))
+                                .inner_margin(egui::Margin::symmetric(14, 12))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+
+                                    // Header row
+                                    flow_row(
+                                        ui,
+                                        CONTROL_H_COMPACT,
+                                        egui::vec2(SPACE_SM, SPACE_XS),
                                         |ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.0;
-                                            if icon_button(
+                                            ui.label(
+                                                egui::RichText::new(format!("{:02}", idx + 1))
+                                                    .size(10.0)
+                                                    .monospace()
+                                                    .color(TEXT_MUTED),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(&plugin.name)
+                                                    .size(13.5)
+                                                    .strong()
+                                                    .color(TEXT_PRIMARY),
+                                            );
+                                            stamp_tag(
                                                 ui,
-                                                UiIcon::Sync,
-                                                CONTROL_H_COMPACT,
-                                                sync_status.sync_in_progress || peers_online,
-                                                Some(if sync_status.sync_in_progress {
-                                                    ACCENT_SIGNAL
-                                                } else {
-                                                    STATUS_ACTIVE
-                                                }),
-                                                "Scan local Wi-Fi and sync with paired Sonora devices",
-                                                "Scan and sync Wrapped history",
-                                            )
-                                            .clicked()
-                                            {
-                                                self.wrapped.trigger_sync(None);
-                                            }
-                                            if toggle_chip(
-                                                ui,
-                                                if peers_online {
-                                                    "LEDGER & SYNC · ONLINE"
-                                                } else {
-                                                    "LEDGER & SYNC"
-                                                },
-                                                self.wrapped_view == WrappedViewMode::LedgerSync,
-                                                if peers_online {
+                                                plugin.kind.badge(),
+                                                if plugin.enabled {
                                                     STATUS_ACTIVE
                                                 } else {
-                                                    ACCENT_SIGNAL
+                                                    TEXT_SECONDARY
                                                 },
-                                            )
-                                            .clicked()
-                                            {
-                                                self.wrapped_view = WrappedViewMode::LedgerSync;
+                                            );
+                                            if let Some(rt) = plugin.dsp_runtime {
+                                                let rt_lbl = match rt {
+                                                    DspRuntime::Graph => "GRAPH",
+                                                    DspRuntime::Native => "NATIVE",
+                                                };
+                                                stamp_tag(ui, rt_lbl, TEXT_MUTED);
                                             }
-                                            if toggle_chip(
-                                                ui,
-                                                "STORY FOLIO",
-                                                self.wrapped_view == WrappedViewMode::StoryFolio,
-                                                ACCENT_SIGNAL,
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "v{} · {}",
+                                                    plugin.version, plugin.author
+                                                ))
+                                                .size(10.0)
+                                                .monospace()
+                                                .color(TEXT_MUTED),
+                                            );
+                                        },
+                                    );
+
+                                    if !plugin.description.is_empty() {
+                                        ui.add_space(4.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&plugin.description)
+                                                    .size(11.5)
+                                                    .color(TEXT_SECONDARY),
                                             )
-                                            .clicked()
+                                            .wrap(),
+                                        );
+                                    }
+
+                                    ui.add_space(6.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&plugin.capabilities_summary)
+                                                .size(9.5)
+                                                .monospace()
+                                                .color(TEXT_MUTED),
+                                        )
+                                        .wrap(),
+                                    );
+
+                                    if let Some(ref err) = plugin.error {
+                                        ui.add_space(6.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(format!("ERROR · {}", err))
+                                                    .size(10.5)
+                                                    .monospace()
+                                                    .color(STATUS_DANGER),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+
+                                    ui.add_space(SPACE_SM);
+
+                                    // Plugin controls row
+                                    flow_row(
+                                        ui,
+                                        CONTROL_H_COMPACT,
+                                        egui::vec2(SPACE_SM, SPACE_XS),
+                                        |ui| {
+                                            let toggle_lbl = if plugin.enabled {
+                                                "ACTIVE"
+                                            } else {
+                                                "BYPASSED"
+                                            };
+                                            if ui
+                                                .add_enabled_ui(!is_err, |ui| {
+                                                    toggle_chip(
+                                                        ui,
+                                                        toggle_lbl,
+                                                        plugin.enabled,
+                                                        STATUS_ACTIVE,
+                                                    )
+                                                })
+                                                .inner
+                                                .clicked()
                                             {
-                                                self.wrapped_view = WrappedViewMode::StoryFolio;
-                                                self.wrapped_slide_started = Instant::now();
+                                                self.config
+                                                    .plugins
+                                                    .set_enabled(&plugin.id, !plugin.enabled);
+                                                config_changed = true;
+                                                reload_audio = true;
+                                            }
+                                            if idx > 0
+                                                && ghost_button(ui, "↑ UP", None)
+                                                    .on_hover_text("Move earlier in signal chain")
+                                                    .clicked()
+                                            {
+                                                move_req = Some((plugin.id.clone(), -1));
+                                            }
+                                            if idx + 1 < total
+                                                && ghost_button(ui, "↓ DOWN", None)
+                                                    .on_hover_text("Move later in signal chain")
+                                                    .clicked()
+                                            {
+                                                move_req = Some((plugin.id.clone(), 1));
+                                            }
+                                            if !plugin.parameters.is_empty()
+                                                && ghost_button(ui, "RESET", None)
+                                                    .on_hover_text("Reset parameters to defaults")
+                                                    .clicked()
+                                            {
+                                                reset_id = Some(plugin.id.clone());
+                                            }
+                                            if ghost_button(ui, "REMOVE", Some(STATUS_DANGER))
+                                                .on_hover_text("Delete plugin folder from disk")
+                                                .clicked()
+                                            {
+                                                delete_id = Some(plugin.id.clone());
                                             }
                                         },
                                     );
-                                });
-                            }
 
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-                                ui.label(swiss_kicker("QUARTERLY EDITION", STATUS_ACTIVE));
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} · {}",
-                                        edition.edition_code, edition.window_badge
-                                    ))
-                                    .size(10.0)
-                                    .monospace()
-                                    .color(TEXT_MUTED),
-                                );
-                            });
-
-                            h_hairline(ui, BORDER_SUBTLE);
-
-                            match self.wrapped_view {
-                                WrappedViewMode::StoryFolio => {
-                                    if report.total_sessions == 0 {
-                                        self.render_wrapped_empty_state(ui, &report, &sync_status);
-                                    } else {
-                                        self.render_wrapped_story_folio(ctx, ui, &report);
+                                    // Parameter sliders
+                                    if !plugin.parameters.is_empty() && !is_err {
+                                        ui.add_space(SPACE_SM);
+                                        h_hairline(ui, BORDER_SUBTLE);
+                                        ui.add_space(SPACE_SM);
+                                        for param in &plugin.parameters {
+                                            let mut val = param.value;
+                                            let suffix = if param.unit.is_empty() {
+                                                String::new()
+                                            } else {
+                                                format!(" {}", param.unit)
+                                            };
+                                            settings_row(ui, 136.0, &param.label.to_uppercase(), |ui| {
+                                                let mut slider = egui::Slider::new(
+                                                    &mut val,
+                                                    param.min..=param.max,
+                                                )
+                                                .suffix(suffix);
+                                                if param.step > 0.0 {
+                                                    slider = slider.step_by(param.step as f64);
+                                                }
+                                                if ui.add(slider).changed() {
+                                                    self.config.plugins.set_param(
+                                                        &plugin.id,
+                                                        &param.id,
+                                                        val,
+                                                    );
+                                                    config_changed = true;
+                                                }
+                                            });
+                                            ui.add_space(SPACE_XS);
+                                        }
                                     }
-                                }
-                                WrappedViewMode::LedgerSync => {
-                                    self.render_wrapped_ledger_sync(ui, &report, &sync_status);
-                                }
-                            }
-
-                            ui.add_space(12.0);
-                        });
-                    });
-                });
-            });
-
-        let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
-        let top_fade = if scroll_out.state.offset.y > 4.0 { 14.0 } else { 0.0 };
-        let bot_fade = if max_scroll - scroll_out.state.offset.y > 4.0 {
-            18.0
-        } else {
-            0.0
-        };
-        paint_vertical_fade_mask(
-            ui.painter(),
-            scroll_out.inner_rect,
-            BG_CHASSIS,
-            top_fade,
-            bot_fade,
-        );
-    }
-
-    fn render_wrapped_empty_state(
-        &mut self,
-        ui: &mut egui::Ui,
-        report: &WrappedReport,
-        sync: &WrappedSyncStatus,
-    ) {
-        let resp = styled_group(ui)
-            .inner_margin(egui::Margin::symmetric(24, 24))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 10.0;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(swiss_kicker("SONORA ARCHIVE · STANDBY", ACCENT_SIGNAL));
-                        ui.label(swiss_kicker(&report.period_label, TEXT_MUTED));
-                    });
-                    ui.add(
-                        egui::Label::new(editorial_text(
-                            "No listening sessions recorded in this period",
-                            26.0,
-                            TEXT_PRIMARY,
-                        ))
-                        .wrap(),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(
-                                "Tracks played for 10+ seconds are logged locally on this deck and merged automatically with paired Sonora Android or Desktop devices on your Wi-Fi network.",
-                            )
-                            .size(12.0)
-                            .color(TEXT_SECONDARY),
-                        )
-                        .wrap(),
-                    );
-
-                    if let Some(ref ep) = sync.lan_endpoint {
-                        egui::Frame::new()
-                            .fill(BG_WELL)
-                            .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-                            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-                            .inner_margin(egui::Margin::symmetric(12, 8))
-                            .show(ui, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(10.0, 4.0);
-                                    ui.label(
-                                        egui::RichText::new(format!("THIS DECK · {}", sync.local_device_name))
-                                            .size(10.5)
-                                            .monospace()
-                                            .color(TEXT_PRIMARY),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(format!("LAN ENDPOINT · {}", ep))
-                                            .size(10.5)
-                                            .monospace()
-                                            .color(STATUS_ACTIVE),
-                                    );
                                 });
-                            });
+
+                            if idx + 1 < total {
+                                ui.add_space(SPACE_MD);
+                            }
+                        }
                     }
-
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                        if secondary_button(ui, "PREVIEW SAMPLE FOLIO", Some(ACCENT_SIGNAL))
-                            .on_hover_text("Inspect the 6-plate editorial Wrapped layout using an illustrative studio fixture")
-                            .clicked()
-                        {
-                            self.wrapped_sample_preview = true;
-                            self.wrapped_slide = 0;
-                            self.wrapped_slide_started = Instant::now();
-                        }
-                        if secondary_button(ui, "SYNC DEVICES", None)
-                            .on_hover_text("Open Wi-Fi LAN & file sync settings to pull listening history from Android or Desktop")
-                            .clicked()
-                        {
-                            self.wrapped_view = WrappedViewMode::LedgerSync;
-                            self.wrapped.trigger_sync(None);
-                        }
-                        if secondary_button(ui, "IMPORT SYNC FILE…", None)
-                            .on_hover_text("Merge a sonora-wrapped-sync.json archive exported from another device")
-                            .clicked()
-                        {
-                            self.import_wrapped_bundle_dialog();
-                        }
-                    });
                 });
-            });
-        paint_registration_ticks(ui.painter(), resp.response.rect.shrink(6.0), BORDER_STRONG);
-    }
 
-    fn render_wrapped_story_folio(
-        &mut self,
-        ctx: &egui::Context,
-        ui: &mut egui::Ui,
-        report: &WrappedReport,
-    ) {
-        if report.is_sample {
-            egui::Frame::new()
-                .fill(blend_tint(BG_WELL, STATUS_WARN, 0.08))
-                .stroke(egui::Stroke::new(1.0_f32, STATUS_WARN.linear_multiply(0.7)))
-                .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-                .inner_margin(egui::Margin::symmetric(12, 7))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let banner_txt = if ui.available_width() < 500.0 {
-                            "SAMPLE PREVIEW · NOT PERSONAL DATA"
-                        } else {
-                            "ILLUSTRATIVE SAMPLE DATA · NOT YOUR PERSONAL HISTORY"
-                        };
-                        ui.label(
-                            egui::RichText::new(banner_txt)
-                                .size(10.0)
-                                .monospace()
-                                .strong()
-                                .color(STATUS_WARN),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ghost_button(ui, "EXIT SAMPLE", None).clicked() {
-                                self.wrapped_sample_preview = false;
+                ui.add_space(SPACE_LG);
+
+                // ── 03 / Hook Log & Authoring Quick-Spec ──
+                swiss_module(ui, "03", "EXTENSION HOOK LOG & AUTHORING SPEC", |ui| {
+                    if !snap.hook_logs.is_empty() {
+                        styled_sub_group(ui).fill(BG_WELL).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(swiss_kicker("RECENT EXTENSION ACTIVITY", TEXT_MUTED));
+                            ui.add_space(4.0);
+                            for line in snap.hook_logs.iter().rev().take(8) {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(line)
+                                            .size(10.0)
+                                            .monospace()
+                                            .color(TEXT_SECONDARY),
+                                    )
+                                    .wrap(),
+                                );
                             }
                         });
-                    });
-                });
-        }
+                        ui.add_space(SPACE_SM);
+                    }
 
-        // Advance Story Folio timing when auto-advance is engaged
-        const SLIDE_DURATION_SECS: f32 = 7.0;
-        let active_progress = if self.wrapped_auto_advance {
-            let elapsed = self.wrapped_slide_started.elapsed().as_secs_f32();
-            if elapsed >= SLIDE_DURATION_SECS {
-                if self.wrapped_slide < 5 {
-                    self.wrapped_slide += 1;
-                    self.wrapped_slide_started = Instant::now();
-                    0.0
-                } else {
-                    self.wrapped_auto_advance = false;
-                    1.0
-                }
-            } else {
-                (elapsed / SLIDE_DURATION_SECS).clamp(0.0, 1.0)
-            }
-        } else {
-            1.0
-        };
-
-        let plate_kickers = [
-            "CHRONOLOGY // TIME ON DECK",
-            "ROTATION // TOP RECORDINGS",
-            "INDEX // PRIMARY ARTISTS",
-            "CATALOG // RECORD PRESSINGS",
-            "TELEMETRY // SIGNAL FIDELITY",
-            "COLOPHON // ARCHIVE SUMMARY",
-        ];
-        let short_kickers = [
-            "CHRONOLOGY",
-            "TOP RECORDINGS",
-            "PRIMARY ARTISTS",
-            "PRESSINGS",
-            "SIGNAL FIDELITY",
-            "COLOPHON",
-        ];
-        let slide_idx = self.wrapped_slide.min(5);
-        let top_art_tex = if slide_idx == 1 {
-            self.resolve_wrapped_top_art(ctx, report)
-        } else {
-            None
-        };
-
-        let card_pad_x = if ui.available_width() < 520.0 { 14 } else { 24 };
-        let card_resp = egui::Frame::new()
-            .fill(BG_CARD)
-            .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG))
-            .corner_radius(egui::CornerRadius::same(RADIUS_PANEL))
-            .inner_margin(egui::Margin::symmetric(card_pad_x, 16))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let compact_meta = ui.available_width() < 540.0;
-
-                // ── Top 6-Segment Progress Rail ─────────────────────────────────────────
-                let seg_gap = 4.0_f32;
-                let rail_w = ui.available_width();
-                let seg_w = ((rail_w - seg_gap * 5.0) / 6.0).max(16.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = seg_gap;
-                    for (i, kicker) in plate_kickers.iter().enumerate() {
-                        let (r, resp) =
-                            ui.allocate_exact_size(egui::vec2(seg_w, 16.0), egui::Sense::click());
-                        let bar_r = egui::Rect::from_center_size(
-                            r.center(),
-                            egui::vec2(r.width(), 3.0),
-                        );
-                        let p = ui.painter();
-                        if i < slide_idx {
-                            p.rect_filled(bar_r, egui::CornerRadius::same(1), TEXT_PRIMARY);
-                        } else if i == slide_idx {
-                            p.rect_filled(bar_r, egui::CornerRadius::same(1), BORDER_SUBTLE);
-                            let fill_w = (bar_r.width() * active_progress).max(2.0);
-                            let active_r = egui::Rect::from_min_size(
-                                bar_r.min,
-                                egui::vec2(fill_w, bar_r.height()),
-                            );
-                            p.rect_filled(active_r, egui::CornerRadius::same(1), ACCENT_SIGNAL);
+                    if ghost_button(
+                        ui,
+                        if self.show_plugin_author_spec {
+                            "▾ HIDE AUTHORING SPEC"
                         } else {
-                            p.rect_filled(bar_r, egui::CornerRadius::same(1), BORDER_SUBTLE);
-                        }
-                        if resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if resp
-                            .on_hover_text(format!("Jump to Folio 0{} · {}", i + 1, kicker))
-                            .clicked()
-                        {
-                            self.wrapped_slide = i;
-                            self.wrapped_slide_started = Instant::now();
-                        }
-                    }
-                });
-
-                ui.add_space(6.0);
-
-                // ── Plate Meta Header & Transport Controls ───────────────────────────────
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.label(
-                        egui::RichText::new(format!("FOLIO {:02} / 06", slide_idx + 1))
-                            .size(10.5)
-                            .monospace()
-                            .strong()
-                            .color(ACCENT_SIGNAL),
-                    );
-                    if compact_meta {
-                        ui.label(
-                            egui::RichText::new(format!("·  {}", short_kickers[slide_idx]))
-                                .size(10.0)
-                                .monospace()
-                                .color(TEXT_SECONDARY),
-                        );
-                    } else {
-                        ui.label(
-                            egui::RichText::new(format!("·  {}", plate_kickers[slide_idx]))
-                                .size(10.5)
-                                .monospace()
-                                .color(TEXT_SECONDARY),
-                        );
-                        ui.label(
-                            egui::RichText::new(format!("·  {}", report.period_label))
-                                .size(10.0)
-                                .monospace()
-                                .color(TEXT_MUTED),
-                        );
+                            "▸ SHOW MANIFEST & C-ABI SPEC"
+                        },
+                        None,
+                    )
+                    .clicked()
+                    {
+                        self.show_plugin_author_spec = !self.show_plugin_author_spec;
                     }
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if icon_button(
-                            ui,
-                            UiIcon::ChevronRight,
-                            CONTROL_H_COMPACT,
-                            false,
-                            None,
-                            "Next Plate  ·  Shortcut: ]",
-                            "Next Folio Plate",
-                        )
-                        .clicked()
-                        {
-                            self.wrapped_slide = (slide_idx + 1).min(5);
-                            self.wrapped_slide_started = Instant::now();
-                        }
-                        if icon_button(
-                            ui,
-                            UiIcon::ChevronLeft,
-                            CONTROL_H_COMPACT,
-                            false,
-                            None,
-                            "Previous Plate  ·  Shortcut: [",
-                            "Previous Folio Plate",
-                        )
-                        .clicked()
-                        {
-                            self.wrapped_slide = slide_idx.saturating_sub(1);
-                            self.wrapped_slide_started = Instant::now();
-                        }
-                        if toggle_chip(
-                            ui,
-                            if self.wrapped_auto_advance { "AUTO" } else { "MANUAL" },
-                            self.wrapped_auto_advance,
-                            ACCENT_SIGNAL,
-                        )
-                        .on_hover_text("Toggle 7-second automatic plate advance")
-                        .clicked()
-                        {
-                            self.wrapped_auto_advance = !self.wrapped_auto_advance;
-                            self.wrapped_slide_started = Instant::now();
-                        }
-                    });
-                });
-
-                ui.add_space(10.0);
-                h_hairline(ui, BORDER_SUBTLE);
-                ui.add_space(16.0);
-
-                // ── 6 Distinct Architectural Folio Plates ───────────────────────────────
-                match slide_idx {
-                    0 => self.render_plate_chronology(ui, report),
-                    1 => self.render_plate_top_tracks(ui, report, top_art_tex.as_ref()),
-                    2 => self.render_plate_top_artists(ui, report),
-                    3 => self.render_plate_top_albums(ui, report),
-                    4 => self.render_plate_signal_fidelity(ui, report),
-                    _ => self.render_plate_colophon(ui, report),
-                }
-            });
-
-        // Restrained architectural registration ticks & top-left 4% signal corner wash
-        let r = card_resp.response.rect;
-        paint_registration_ticks(ui.painter(), r.shrink(7.0), BORDER_STRONG);
-    }
-
-    fn render_plate_chronology(&self, ui: &mut egui::Ui, report: &WrappedReport) {
-        let (hero_val, hero_unit) = if report.total_seconds >= 7200.0 {
-            (format!("{:.1}", report.total_seconds / 3600.0), "HOURS ON DECK")
-        } else {
-            (format!("{:.0}", (report.total_seconds / 60.0).max(1.0)), "MINUTES ON DECK")
-        };
-
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            ui.label(editorial_text(&hero_val, 52.0, TEXT_PRIMARY));
-            ui.vertical(|ui| {
-                ui.add_space(12.0);
-                ui.label(swiss_kicker(hero_unit, ACCENT_SIGNAL));
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{} total · {} recordings · {} active days",
-                        format_duration_editorial(report.total_seconds),
-                        report.unique_tracks,
-                        report.active_days
-                    ))
-                    .size(11.5)
-                    .monospace()
-                    .color(TEXT_SECONDARY),
-                );
-            });
-        });
-
-        ui.add_space(14.0);
-
-        // Responsive Chronology Ledger (3-column wide / 2+1 compact)
-        if ui.available_width() < 520.0 {
-            ui.columns(2, |cols| {
-                wrapped_stat_cell(
-                    &mut cols[0],
-                    "SESSIONS LOGGED",
-                    &format!("{}", report.qualifying_plays),
-                    &format!("{} captures", report.total_sessions),
-                    TEXT_PRIMARY,
-                );
-                wrapped_stat_cell(
-                    &mut cols[1],
-                    "LONGEST STREAK",
-                    &format!(
-                        "{} {}",
-                        report.longest_streak_days,
-                        if report.longest_streak_days == 1 { "DAY" } else { "DAYS" }
-                    ),
-                    &format!("Peak · {}", report.peak_weekday_label),
-                    TEXT_PRIMARY,
-                );
-            });
-            ui.add_space(6.0);
-            wrapped_stat_cell(
-                ui,
-                "PEAK LISTENING WINDOW",
-                &format!("{:02}:00", report.peak_hour),
-                &report.chronology_tag,
-                ACCENT_SIGNAL,
-            );
-        } else {
-            ui.columns(3, |cols| {
-                wrapped_stat_cell(
-                    &mut cols[0],
-                    "SESSIONS LOGGED",
-                    &format!("{}", report.qualifying_plays),
-                    &format!("{} total captures", report.total_sessions),
-                    TEXT_PRIMARY,
-                );
-                wrapped_stat_cell(
-                    &mut cols[1],
-                    "LONGEST STREAK",
-                    &format!(
-                        "{} {}",
-                        report.longest_streak_days,
-                        if report.longest_streak_days == 1 { "DAY" } else { "DAYS" }
-                    ),
-                    &format!("Peak day · {}", report.peak_weekday_label),
-                    TEXT_PRIMARY,
-                );
-                wrapped_stat_cell(
-                    &mut cols[2],
-                    "PEAK LISTENING WINDOW",
-                    &format!("{:02}:00", report.peak_hour),
-                    &report.chronology_tag,
-                    ACCENT_SIGNAL,
-                );
-            });
-        }
-
-        ui.add_space(16.0);
-        ui.label(swiss_kicker("24-HOUR STUDIO ACTIVITY HORIZON (LOCAL CLOCK)", TEXT_MUTED));
-        ui.add_space(6.0);
-
-        // Bespoke Painted 24-Hour Studio Histogram
-        egui::Frame::new()
-            .fill(BG_WELL)
-            .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-            .inner_margin(egui::Margin::symmetric(14, 12))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let max_h = report
-                    .hourly_seconds
-                    .iter()
-                    .copied()
-                    .fold(1.0_f64, f64::max);
-
-                let (rect, resp) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 96.0),
-                    egui::Sense::hover(),
-                );
-                let p = ui.painter_at(rect);
-                let baseline_y = rect.bottom() - 18.0;
-                let plot_top = rect.top() + 6.0;
-                let plot_h = (baseline_y - plot_top).max(12.0);
-
-                p.line_segment(
-                    [egui::pos2(rect.left(), baseline_y), egui::pos2(rect.right(), baseline_y)],
-                    egui::Stroke::new(1.0_f32, BORDER_SUBTLE),
-                );
-
-                let slot_w = rect.width() / 24.0;
-                let bar_w = (slot_w - 4.0).max(4.0);
-                let mut hovered_hr: Option<(usize, f64)> = None;
-
-                for (h, &secs) in report.hourly_seconds.iter().enumerate() {
-                    let bx = rect.left() + h as f32 * slot_w + (slot_w - bar_w) * 0.5;
-                    let norm = (secs / max_h) as f32;
-                    let col = if h as u8 == report.peak_hour && secs > 0.0 {
-                        ACCENT_SIGNAL
-                    } else if secs > 0.0 {
-                        TEXT_PRIMARY.linear_multiply(0.85)
-                    } else {
-                        BORDER_SUBTLE
-                    };
-                    let bh = if secs > 0.0 {
-                        (norm * plot_h).max(4.0)
-                    } else {
-                        2.0
-                    };
-                    let bar_r = egui::Rect::from_min_max(
-                        egui::pos2(bx, baseline_y - bh),
-                        egui::pos2(bx + bar_w, baseline_y),
-                    );
-                    p.rect_filled(bar_r, egui::CornerRadius::same(1), col);
-
-                    if let Some(pos) = resp.hover_pos() {
-                        if pos.x >= rect.left() + h as f32 * slot_w
-                            && pos.x < rect.left() + (h + 1) as f32 * slot_w
-                        {
-                            hovered_hr = Some((h, secs));
-                        }
-                    }
-
-                    if matches!(h, 0 | 6 | 12 | 18 | 23) {
-                        let align = if h == 0 {
-                            egui::Align2::LEFT_TOP
-                        } else if h == 23 {
-                            egui::Align2::RIGHT_TOP
-                        } else {
-                            egui::Align2::CENTER_TOP
-                        };
-                        let lx = if h == 0 {
-                            rect.left()
-                        } else if h == 23 {
-                            rect.right()
-                        } else {
-                            bx + bar_w * 0.5
-                        };
-                        p.text(
-                            egui::pos2(lx, baseline_y + 4.0),
-                            align,
-                            format!("{:02}:00", h),
-                            egui::FontId::monospace(9.5),
-                            TEXT_MUTED,
-                        );
-                    }
-                }
-
-                if let Some((hr, secs)) = hovered_hr {
-                    resp.on_hover_text(format!(
-                        "{:02}:00 – {:02}:59 · {}",
-                        hr,
-                        hr,
-                        format_duration_editorial(secs)
-                    ));
-                }
-            });
-    }
-
-    fn render_plate_top_tracks(
-        &mut self,
-        ui: &mut egui::Ui,
-        report: &WrappedReport,
-        top_art: Option<&egui::TextureHandle>,
-    ) {
-        let Some(top0) = report.top_tracks.first() else {
-            ui.label(swiss_kicker("NO TRACKS RECORDED YET", TEXT_MUTED));
-            return;
-        };
-
-        // Featured № 01 Recording Hero Card
-        egui::Frame::new()
-            .fill(BG_WELL)
-            .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG))
-            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-            .inner_margin(egui::Margin::symmetric(14, 14))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
-                    // Recessed 74x74 cover plate
-                    let (art_r, _) =
-                        ui.allocate_exact_size(egui::vec2(74.0, 74.0), egui::Sense::hover());
-                    let p = ui.painter();
-                    p.rect(
-                        art_r,
-                        egui::CornerRadius::same(RADIUS_CONTROL),
-                        BG_CARD,
-                        egui::Stroke::new(1.0_f32, BORDER_STRONG),
-                        egui::StrokeKind::Inside,
-                    );
-                    if let Some(tex) = top_art {
-                        egui::Image::new(tex)
-                            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-                            .paint_at(ui, art_r.shrink(2.0));
-                    } else {
-                        p.circle_stroke(
-                            art_r.center(),
-                            22.0,
-                            egui::Stroke::new(1.0_f32, BORDER_STRONG),
-                        );
-                        p.circle_filled(art_r.center(), 5.0, ACCENT_SIGNAL);
-                    }
-
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        ui.label(swiss_kicker("NO. 01 · MOST PLAYED RECORDING", ACCENT_SIGNAL));
-                        ui.add(
-                            egui::Label::new(editorial_text(&top0.title, 24.0, TEXT_PRIMARY)).wrap(),
-                        );
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-                            ui.label(
-                                egui::RichText::new(&top0.artist)
-                                    .size(12.0)
-                                    .color(TEXT_SECONDARY),
+                    if self.show_plugin_author_spec {
+                        ui.add_space(SPACE_SM);
+                        styled_sub_group(ui).fill(BG_WELL).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let spec_txt = format!(
+                                "PLUGINS DIR: {}\n\n\
+                                 DSP GRAPH OPS: gain, biquad (low_pass/high_pass/band_pass/notch/peaking/low_shelf/high_shelf), tube_saturate, tape_saturate, stereo_width, compressor, delay, dc_block, dry_wet\n\n\
+                                 NATIVE C-ABI (API v1, runtime: \"native\", entry: \"my_fx.dll\" / \"libmy_fx.so\"):\n\
+                                 • extern \"C\" fn sonora_dsp_api_version() -> u32  // returns 1\n\
+                                 • extern \"C\" fn sonora_dsp_create(sample_rate: u32, channels: u16) -> *mut c_void\n\
+                                 • extern \"C\" fn sonora_dsp_set_param(ctx: *mut c_void, index: u32, value: f32)\n\
+                                 • extern \"C\" fn sonora_dsp_process(ctx: *mut c_void, interleaved: *mut f32, frames: u32, channels: u16)\n\
+                                 • extern \"C\" fn sonora_dsp_reset(ctx: *mut c_void)\n\
+                                 • extern \"C\" fn sonora_dsp_destroy(ctx: *mut c_void)\n\n\
+                                 EXTENSION HOOKS: lyrics_provider (url_template with {{artist}}/{{title}}/{{album}}), hooks.now_playing_file, hooks.webhook_url, hooks.command, metadata_rules",
+                                snap.plugins_dir
                             );
-                            if !top0.spec_badge.is_empty() {
-                                stamp_tag(ui, &top0.spec_badge, TEXT_MUTED, BORDER_SUBTLE);
-                            }
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} PLAYS · {} ({:.1}%)",
-                                    top0.play_count,
-                                    format_duration_editorial(top0.seconds),
-                                    top0.share_pct
-                                ))
-                                .size(10.5)
-                                .monospace()
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                            );
-                        });
-                    });
-                });
-            });
-
-        ui.add_space(10.0);
-
-        // Ranked Rows 02..=05
-        let max_secs = top0.seconds.max(1.0);
-        for tr in report.top_tracks.iter().skip(1).take(4) {
-            let (row_r, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::hover());
-            let fill_frac = (tr.seconds / max_secs).clamp(0.04, 1.0) as f32;
-            let bar_r = egui::Rect::from_min_size(
-                row_r.min,
-                egui::vec2(row_r.width() * fill_frac, row_r.height()),
-            );
-            let p = ui.painter();
-            p.rect_filled(
-                bar_r,
-                egui::CornerRadius::same(RADIUS_CONTROL),
-                blend_tint(BG_CARD, TEXT_PRIMARY, 0.04),
-            );
-            p.line_segment(
-                [row_r.left_bottom(), row_r.right_bottom()],
-                egui::Stroke::new(1.0_f32, BORDER_SUBTLE),
-            );
-
-            let mut child =
-                ui.new_child(egui::UiBuilder::new().max_rect(row_r.shrink2(egui::vec2(10.0, 6.0))));
-            child.spacing_mut().interact_size.y = 14.0;
-            child.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                ui.label(
-                    egui::RichText::new(format!("{:02}", tr.rank))
-                        .size(11.0)
-                        .monospace()
-                        .strong()
-                        .color(TEXT_MUTED),
-                );
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(
-                        egui::RichText::new(truncate_str(&tr.title, 44))
-                            .size(12.5)
-                            .strong()
-                            .color(TEXT_PRIMARY),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{}{}",
-                            truncate_str(&tr.artist, 28),
-                            if tr.spec_badge.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" · {}", tr.spec_badge)
-                            }
-                        ))
-                        .size(10.0)
-                        .monospace()
-                        .color(TEXT_SECONDARY),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{}x · {}",
-                            tr.play_count,
-                            format_duration_editorial(tr.seconds)
-                        ))
-                        .size(10.5)
-                        .monospace()
-                        .color(TEXT_SECONDARY),
-                    );
-                });
-            });
-        }
-
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if secondary_button(ui, "+ CREATE TOP TRACKS PLAYLIST", Some(ACCENT_SIGNAL))
-                .on_hover_text("Create or update a local Sonora playlist with your top recordings from this archive")
-                .clicked()
-            {
-                self.create_wrapped_top_playlist(report);
-            }
-        });
-    }
-
-    fn render_plate_top_artists(&self, ui: &mut egui::Ui, report: &WrappedReport) {
-        let Some(top0) = report.top_artists.first() else {
-            ui.label(swiss_kicker("NO ARTISTS RECORDED YET", TEXT_MUTED));
-            return;
-        };
-
-        // Typographic Concert-Bill Lead Artist Frame
-        egui::Frame::new()
-            .fill(BG_WELL)
-            .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG))
-            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-            .inner_margin(egui::Margin::symmetric(18, 16))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 6.0;
-                ui.label(swiss_kicker("01 · PRIMARY ARTIST IN ROTATION", ACCENT_SIGNAL));
-                ui.add(egui::Label::new(editorial_text(&top0.name, 34.0, TEXT_PRIMARY)).wrap());
-
-                let (bar_r, _) =
-                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
-                let p = ui.painter();
-                p.rect_filled(bar_r, egui::CornerRadius::same(1), BORDER_SUBTLE);
-                let fill_w = (bar_r.width() * (top0.share_pct / 100.0)).max(8.0);
-                p.rect_filled(
-                    egui::Rect::from_min_size(bar_r.min, egui::vec2(fill_w, 4.0)),
-                    egui::CornerRadius::same(1),
-                    ACCENT_SIGNAL,
-                );
-
-                ui.add_space(2.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(12.0, 4.0);
-                    ui.label(
-                        egui::RichText::new(format!("{:.1}% OF RUNTIME", top0.share_pct))
-                            .size(10.5)
-                            .monospace()
-                            .strong()
-                            .color(ACCENT_SIGNAL),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} · {} TRACKS",
-                            format_duration_editorial(top0.seconds),
-                            top0.distinct_tracks
-                        ))
-                        .size(10.5)
-                        .monospace()
-                        .color(TEXT_PRIMARY),
-                    );
-                    if !top0.top_track.is_empty() {
-                        ui.label(
-                            egui::RichText::new(format!("SIGNATURE · {}", top0.top_track))
-                                .size(10.5)
-                                .monospace()
-                                .color(TEXT_SECONDARY),
-                        );
-                    }
-                });
-            });
-
-        ui.add_space(12.0);
-
-        // 2x2 Architectural Grid for #02..#05
-        let rest: Vec<_> = report.top_artists.iter().skip(1).take(4).collect();
-        if !rest.is_empty() {
-            let narrow = ui.available_width() < 520.0;
-            if narrow {
-                for a in rest {
-                    render_artist_grid_cell(ui, a);
-                    ui.add_space(6.0);
-                }
-            } else {
-                for pair in rest.chunks(2) {
-                    ui.columns(2, |cols| {
-                        render_artist_grid_cell(&mut cols[0], pair[0]);
-                        if let Some(b) = pair.get(1) {
-                            render_artist_grid_cell(&mut cols[1], b);
-                        }
-                    });
-                    ui.add_space(6.0);
-                }
-            }
-        }
-    }
-
-    fn render_plate_top_albums(&self, ui: &mut egui::Ui, report: &WrappedReport) {
-        if report.top_albums.is_empty() {
-            ui.label(swiss_kicker("NO ALBUMS RECORDED YET", TEXT_MUTED));
-            return;
-        }
-
-        ui.horizontal(|ui| {
-            ui.label(swiss_kicker("PRESSING / RELEASE CATALOG", TEXT_MUTED));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(swiss_kicker(
-                    &format!("{} UNIQUE RELEASES", report.unique_albums),
-                    TEXT_SECONDARY,
-                ));
-            });
-        });
-        ui.add_space(6.0);
-
-        for alb in report.top_albums.iter().take(5) {
-            let is_top = alb.rank == 1;
-            egui::Frame::new()
-                .fill(BG_WELL)
-                .stroke(egui::Stroke::new(
-                    1.0_f32,
-                    if is_top { BORDER_STRONG } else { BORDER_SUBTLE },
-                ))
-                .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-                .inner_margin(egui::Margin::symmetric(14, 10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        ui.label(
-                            egui::RichText::new(format!("{:02}", alb.rank))
-                                .size(12.0)
-                                .monospace()
-                                .strong()
-                                .color(if is_top { ACCENT_SIGNAL } else { TEXT_MUTED }),
-                        );
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
                             ui.add(
-                                egui::Label::new(editorial_text(
-                                    &alb.title,
-                                    if is_top { 19.0 } else { 15.5 },
-                                    TEXT_PRIMARY,
-                                ))
+                                egui::Label::new(
+                                    egui::RichText::new(spec_txt)
+                                        .size(10.0)
+                                        .monospace()
+                                        .color(TEXT_SECONDARY),
+                                )
                                 .wrap(),
                             );
-                            ui.label(
-                                egui::RichText::new(&alb.artist)
-                                    .size(10.5)
-                                    .monospace()
-                                    .color(TEXT_SECONDARY),
-                            );
                         });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} · {:.1}%",
-                                    format_duration_editorial(alb.seconds),
-                                    alb.share_pct
-                                ))
-                                .size(10.5)
-                                .monospace()
-                                .strong()
-                                .color(if is_top { TEXT_PRIMARY } else { TEXT_SECONDARY }),
-                            );
-                            stamp_tag(
-                                ui,
-                                &format!(
-                                    "{} {}",
-                                    alb.distinct_tracks,
-                                    if alb.distinct_tracks == 1 { "TRK" } else { "TRKS" }
-                                ),
-                                TEXT_MUTED,
-                                BORDER_SUBTLE,
-                            );
-                        });
-                    });
+                    }
                 });
-            ui.add_space(4.0);
+
+                ui.add_space(SPACE_MD);
+            });
+
+        apply_scroll_fade_masks(ui, &scroll_out);
+        self.plugins_snapshot = Some(snap);
+
+        let mut invalidate_snapshot = config_changed || reload_audio;
+        if do_reload {
+            self.plugin_registry.reload();
+            self.engine.send(AudioCommand::ReloadPlugins);
+            invalidate_snapshot = true;
+            self.show_toast(
+                format!("RELOADED {} PLUGIN(S)", self.plugin_registry.plugins().len()),
+                false,
+            );
+        }
+        if do_install_pack {
+            let n = self.plugin_registry.install_starter_plugins();
+            self.engine.send(AudioCommand::ReloadPlugins);
+            invalidate_snapshot = true;
+            self.show_toast(
+                if n > 0 {
+                    format!("INSTALLED {} STUDIO PACK PLUGIN(S)", n)
+                } else {
+                    "STUDIO PACK ALREADY INSTALLED".into()
+                },
+                false,
+            );
+        }
+        if do_import_json {
+            self.import_plugin_json_dialog();
+            invalidate_snapshot = true;
+        }
+        if do_import_folder {
+            self.import_plugin_folder_dialog();
+            invalidate_snapshot = true;
+        }
+        if do_open_folder {
+            self.open_plugins_folder();
+        }
+        if do_scaffold {
+            let name = self.new_plugin_name_buf.trim().to_string();
+            match self
+                .plugin_registry
+                .scaffold_new_plugin(&name, self.new_plugin_kind)
+            {
+                Ok(folder) => {
+                    self.new_plugin_name_buf.clear();
+                    self.engine.send(AudioCommand::ReloadPlugins);
+                    invalidate_snapshot = true;
+                    self.show_toast(
+                        format!("CREATED TEMPLATE · {}", folder.display()),
+                        false,
+                    );
+                }
+                Err(err) => self.show_toast(format!("CREATE FAILED · {}", err), true),
+            }
+        }
+        if let Some((pid, dir)) = move_req {
+            self.config.plugins.move_plugin(&pid, dir);
+            config_changed = true;
+            reload_audio = true;
+            invalidate_snapshot = true;
+        }
+        if let Some(pid) = reset_id {
+            self.config.plugins.reset_params(&pid);
+            config_changed = true;
+            invalidate_snapshot = true;
+            self.show_toast("PLUGIN PARAMETERS RESET", false);
+        }
+        if let Some(pid) = delete_id {
+            match self.plugin_registry.delete_plugin(&pid) {
+                Ok(()) => {
+                    self.config.plugins.remove_plugin(&pid);
+                    config_changed = true;
+                    reload_audio = true;
+                    invalidate_snapshot = true;
+                    self.show_toast("PLUGIN REMOVED", false);
+                }
+                Err(err) => self.show_toast(format!("REMOVE FAILED · {}", err), true),
+            }
+        }
+        if config_changed {
+            self.push_config();
+        }
+        if reload_audio {
+            self.engine.send(AudioCommand::ReloadPlugins);
+        }
+        if invalidate_snapshot {
+            self.plugins_snapshot_dirty = true;
         }
     }
 
-    fn render_plate_signal_fidelity(&self, ui: &mut egui::Ui, report: &WrappedReport) {
-        let fid = &report.fidelity;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            ui.label(editorial_text(
-                &format!("{:.0}%", fid.lossless_total_pct),
-                44.0,
-                TEXT_PRIMARY,
-            ));
-            ui.vertical(|ui| {
-                ui.add_space(10.0);
-                ui.label(swiss_kicker("LOSSLESS SIGNAL RATIO", STATUS_ACTIVE));
-                ui.label(
-                    egui::RichText::new(
-                        "Distribution across 1-bit DSD, Hi-Res PCM, CD Redbook, and standard codecs.",
-                    )
-                    .size(11.0)
-                    .color(TEXT_SECONDARY),
-                );
-            });
-        });
-
-        ui.add_space(10.0);
-
-        // Segmented Master Format Meter
-        let segments = [
-            ("DSD 1-BIT", fid.dsd_pct, fid.dsd_secs, STATUS_WARN),
-            ("HI-RES PCM", fid.hires_pct, fid.hires_lossless_secs, ACCENT_SIGNAL),
-            ("CD LOSSLESS", fid.cd_pct, fid.cd_lossless_secs, STATUS_ACTIVE),
-            ("STANDARD", fid.lossy_pct, fid.standard_lossy_secs, TEXT_MUTED),
-        ];
-
-        egui::Frame::new()
-            .fill(BG_WELL)
-            .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-            .inner_margin(egui::Margin::symmetric(12, 12))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let (bar_rect, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 18.0),
-                    egui::Sense::hover(),
-                );
-                let p = ui.painter();
-                p.rect_filled(bar_rect, egui::CornerRadius::same(2), BG_CHASSIS);
-
-                let active_segs: Vec<_> = segments
-                    .iter()
-                    .filter(|(_, pct_v, _, _)| *pct_v > 0.2)
-                    .collect();
-                if !active_segs.is_empty() {
-                    let gap = 2.0_f32;
-                    let total_gaps = gap * (active_segs.len().saturating_sub(1) as f32);
-                    let usable_w = (bar_rect.width() - total_gaps).max(1.0);
-                    let pct_sum: f32 = active_segs.iter().map(|s| s.1).sum::<f32>().max(1.0);
-                    let mut x = bar_rect.left();
-                    for (idx, (_, pct_v, _, col)) in active_segs.iter().enumerate() {
-                        let seg_w = if idx + 1 == active_segs.len() {
-                            (bar_rect.right() - x).max(2.0)
-                        } else {
-                            (usable_w * (*pct_v / pct_sum)).max(4.0)
-                        };
-                        p.rect_filled(
-                            egui::Rect::from_min_size(
-                                egui::pos2(x, bar_rect.top()),
-                                egui::vec2(seg_w, bar_rect.height()),
-                            ),
-                            egui::CornerRadius::same(1),
-                            *col,
-                        );
-                        x += seg_w + gap;
-                    }
-                }
-
-                ui.add_space(10.0);
-                for pair in segments.chunks(2) {
-                    ui.columns(2, |cols| {
-                        for (c_idx, (lbl, pct_v, secs, col)) in pair.iter().enumerate() {
-                            cols[c_idx].horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                let (sq, _) = ui.allocate_exact_size(
-                                    egui::vec2(8.0, 8.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().rect_filled(sq, egui::CornerRadius::same(1), *col);
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} {:.0}% ({})",
-                                        lbl,
-                                        pct_v,
-                                        format_duration_editorial(*secs)
-                                    ))
-                                    .size(10.0)
-                                    .monospace()
-                                    .color(if *pct_v > 0.1 { TEXT_PRIMARY } else { TEXT_MUTED }),
-                                );
-                            });
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
-            });
-
-        ui.add_space(12.0);
-
-        // 2x2 Hardware Telemetry Matrix
-        ui.columns(2, |cols| {
-            wrapped_stat_cell(
-                &mut cols[0],
-                "PEAK SOURCE MASTER",
-                &fid.peak_source_spec,
-                "Highest native source specification logged",
-                TEXT_PRIMARY,
-            );
-            cols[0].add_space(8.0);
-            wrapped_stat_cell(
-                &mut cols[0],
-                "SIGNAL PATH PURITY",
-                &format!("{:.0}% BIT-PERFECT", fid.bit_perfect_pct),
-                &format!(
-                    "Upsampled {:.0}% · EQ {:.0}%",
-                    fid.upsampled_pct, fid.eq_active_pct
-                ),
-                STATUS_ACTIVE,
-            );
-
-            wrapped_stat_cell(
-                &mut cols[1],
-                "PEAK DAC CLOCK RATE",
-                &fid.peak_output_label,
-                "Maximum hardware stage output sample rate",
-                ACCENT_SIGNAL,
-            );
-            cols[1].add_space(8.0);
-            wrapped_stat_cell(
-                &mut cols[1],
-                "PRIMARY OUTPUT DEVICE",
-                &truncate_str(&fid.primary_dac, 32),
-                "Most utilized DAC / endpoint",
-                TEXT_PRIMARY,
-            );
-        });
-    }
-
-    fn render_plate_colophon(&mut self, ui: &mut egui::Ui, report: &WrappedReport) {
-        egui::Frame::new()
-            .fill(BG_WELL)
-            .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG))
-            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-            .inner_margin(egui::Margin::symmetric(16, 11))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 4.0;
-                ui.label(swiss_kicker(&report.archetype_code, ACCENT_SIGNAL));
-                ui.add(
-                    egui::Label::new(editorial_text(&report.archetype_title, 24.0, TEXT_PRIMARY))
-                        .wrap(),
-                );
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&report.archetype_note)
-                            .size(11.0)
-                            .monospace()
-                            .color(TEXT_SECONDARY),
-                    )
-                    .wrap(),
-                );
-            });
-
-        ui.add_space(8.0);
-
-        let top_artist = report
-            .top_artists
-            .first()
-            .map(|a| a.name.as_str())
-            .unwrap_or("—");
-        let top_track = report
-            .top_tracks
-            .first()
-            .map(|t| t.title.as_str())
-            .unwrap_or("—");
-        let top_album = report
-            .top_albums
-            .first()
-            .map(|a| a.title.as_str())
-            .unwrap_or("—");
-        let dev_summary = if report.devices_merged.is_empty() {
-            "Local Deck Only".to_string()
-        } else {
-            report
-                .devices_merged
-                .iter()
-                .map(|d| format!("{} ({})", d.platform.to_uppercase(), d.event_count))
-                .collect::<Vec<_>>()
-                .join(" + ")
-        };
-
-        egui::Frame::new()
-            .fill(BG_WELL)
-            .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-            .inner_margin(egui::Margin::symmetric(14, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                egui::Grid::new("wrapped_colophon_spec_grid")
-                    .num_columns(2)
-                    .spacing([16.0, 4.0])
-                    .show(ui, |ui| {
-                        colophon_row(
-                            ui,
-                            "TOTAL RUNTIME",
-                            &format!(
-                                "{} ({} sessions)",
-                                format_duration_editorial(report.total_seconds),
-                                report.qualifying_plays
-                            ),
-                        );
-                        colophon_row(ui, "TOP ARTIST", top_artist);
-                        colophon_row(ui, "TOP RECORDING", top_track);
-                        colophon_row(ui, "TOP PRESSING", top_album);
-                        colophon_row(
-                            ui,
-                            "SIGNAL FIDELITY",
-                            &format!(
-                                "{:.0}% Lossless · Peak {}",
-                                report.fidelity.lossless_total_pct, report.fidelity.peak_source_spec
-                            ),
-                        );
-                        colophon_row(ui, "DEVICES MERGED", &dev_summary);
-                    });
-            });
-
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            if secondary_button(ui, "+ SAVE TOP TRACKS PLAYLIST", Some(ACCENT_SIGNAL)).clicked() {
-                self.create_wrapped_top_playlist(report);
-            }
-            if secondary_button(ui, "OPEN SYNC & LEDGER", None).clicked() {
-                self.wrapped_view = WrappedViewMode::LedgerSync;
-            }
-        });
-    }
-
-    fn render_wrapped_ledger_sync(
-        &mut self,
-        ui: &mut egui::Ui,
-        report: &WrappedReport,
-        sync: &WrappedSyncStatus,
-    ) {
-        // Module 01: Desktop <-> Android Cross-Device Sync
-        swiss_module(ui, "01", "CROSS-DEVICE SYNC · DESKTOP & ANDROID", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(10.0, 6.0);
-                stamp_tag(
-                    ui,
-                    &format!("DECK · {}", sync.local_device_name.to_uppercase()),
-                    TEXT_PRIMARY,
-                    BORDER_SUBTLE,
-                );
-                if let Some(ref ep) = sync.lan_endpoint {
-                    stamp_tag(ui, &format!("WI-FI ENDPOINT · {}", ep), STATUS_ACTIVE, BORDER_SUBTLE);
-                } else {
-                    stamp_tag(ui, "WI-FI LISTENER STANDBY", TEXT_MUTED, BORDER_SUBTLE);
-                }
-                stamp_tag(
-                    ui,
-                    &format!("{} STORED SESSIONS", sync.total_stored_events),
-                    TEXT_SECONDARY,
-                    BORDER_SUBTLE,
-                );
-            });
-
-            if !report.devices_merged.is_empty() {
-                ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-                    ui.label(swiss_kicker("MERGED SOURCES", TEXT_MUTED));
-                    for dev in &report.devices_merged {
-                        stamp_tag(
-                            ui,
-                            &format!(
-                                "{} · {} ({})",
-                                dev.device_name.to_uppercase(),
-                                format_duration_editorial(dev.seconds),
-                                dev.event_count
-                            ),
-                            TEXT_SECONDARY,
-                            BORDER_SUBTLE,
-                        );
-                    }
-                });
-            }
-
-            ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                if toggle_chip(
-                    ui,
-                    if sync.auto_sync_lan {
-                        "AUTO-SYNC ON WI-FI · ON"
-                    } else {
-                        "AUTO-SYNC ON WI-FI · OFF"
-                    },
-                    sync.auto_sync_lan,
-                    STATUS_ACTIVE,
-                )
-                .clicked()
-                {
-                    self.wrapped.set_auto_sync_lan(!sync.auto_sync_lan);
-                }
-
-                if secondary_button(
-                    ui,
-                    if sync.sync_in_progress {
-                        "SYNCING…"
-                    } else {
-                        "SCAN & SYNC NOW"
-                    },
-                    Some(ACCENT_SIGNAL),
-                )
-                .clicked()
-                {
-                    self.wrapped.trigger_sync(None);
-                }
-
-                if secondary_button(ui, "EXPORT JSON…", None)
-                    .on_hover_text("Save portable Wrapped archive file to merge on Android")
-                    .clicked()
-                {
-                    self.export_wrapped_bundle_dialog();
-                }
-
-                if secondary_button(ui, "IMPORT & MERGE JSON…", None)
-                    .on_hover_text("Merge a sync archive exported from Sonora Android or another PC")
-                    .clicked()
-                {
-                    self.import_wrapped_bundle_dialog();
-                }
-            });
-
-            if let Some(ref msg) = sync.last_sync_message {
-                ui.add_space(8.0);
-                ui.label(
-                    egui::RichText::new(msg)
-                        .size(10.5)
-                        .monospace()
-                        .color(if msg.contains("FAILED") {
-                            STATUS_WARN
-                        } else {
-                            STATUS_ACTIVE
-                        }),
-                );
-            }
-
-            if !sync.discovered_peers.is_empty() {
-                ui.add_space(10.0);
-                ui.label(swiss_kicker("DISCOVERED SONORA PEERS ON LAN", STATUS_ACTIVE));
-                ui.add_space(4.0);
-                for peer in &sync.discovered_peers {
-                    egui::Frame::new()
-                        .fill(BG_WELL)
-                        .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-                        .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-                        .inner_margin(egui::Margin::symmetric(10, 7))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(&peer.device_name)
-                                        .size(11.5)
-                                        .strong()
-                                        .color(TEXT_PRIMARY),
-                                );
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} · {} · {} sessions",
-                                        peer.platform.to_uppercase(),
-                                        peer.addr,
-                                        peer.event_count
-                                    ))
-                                    .size(10.5)
-                                    .monospace()
-                                    .color(TEXT_SECONDARY),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if secondary_button(ui, "SYNC", Some(STATUS_ACTIVE))
-                                            .clicked()
-                                        {
-                                            self.wrapped.trigger_sync(Some(&peer.addr));
-                                        }
-                                    },
-                                );
-                            });
-                        });
-                    ui.add_space(4.0);
-                }
-            }
-
-            ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-                ui.label(swiss_kicker("DIRECT IP:PORT", TEXT_MUTED));
-                let edit_w = (ui.available_width() - 160.0).clamp(140.0, 260.0);
-                let resp = ui.add_sized(
-                    egui::vec2(edit_w, CONTROL_H_COMPACT),
-                    egui::TextEdit::singleline(&mut self.wrapped_manual_peer_buf).hint_text(
-                        egui::RichText::new("192.168.1.42:45872")
-                            .monospace()
-                            .color(TEXT_MUTED),
-                    ),
-                );
-                let enter_pressed =
-                    resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (secondary_button(ui, "CONNECT & MERGE", None).clicked() || enter_pressed)
-                    && !self.wrapped_manual_peer_buf.trim().is_empty()
-                {
-                    let addr = self.wrapped_manual_peer_buf.trim().to_string();
-                    self.wrapped.trigger_sync(Some(&addr));
-                }
-            });
-        });
-
-        ui.add_space(12.0);
-
-        // Module 02: Complete Archive Ledger
-        swiss_module(ui, "02", &format!("COMPLETE ARCHIVE LEDGER · {}", report.period_label), |ui| {
-            if report.total_sessions == 0 {
-                ui.label(
-                    egui::RichText::new(
-                        "No local or synced playback sessions yet. Play tracks for 10+ seconds or import/sync from Android.",
-                    )
-                    .size(11.5)
-                    .color(TEXT_SECONDARY),
-                );
-                return;
-            }
-
-            let narrow = ui.available_width() < 540.0;
-            if narrow {
-                render_ledger_tracks_block(ui, report);
-                ui.add_space(12.0);
-                render_ledger_artists_block(ui, report);
-            } else {
-                ui.columns(2, |cols| {
-                    render_ledger_tracks_block(&mut cols[0], report);
-                    render_ledger_artists_block(&mut cols[1], report);
-                });
-            }
-
-            if !report.recent_sessions.is_empty() {
-                ui.add_space(12.0);
-                h_hairline(ui, BORDER_SUBTLE);
-                ui.add_space(8.0);
-                ui.label(swiss_kicker("RECENT PLAYBACK SESSIONS", TEXT_MUTED));
-                ui.add_space(6.0);
-                for row in report.recent_sessions.iter().take(12) {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(
-                            egui::RichText::new(&row.date_time)
-                                .size(10.0)
-                                .monospace()
-                                .color(TEXT_MUTED),
-                        );
-                        stamp_tag(ui, &row.platform, TEXT_SECONDARY, BORDER_SUBTLE);
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} — {}",
-                                truncate_str(&row.title, 32),
-                                truncate_str(&row.artist, 20)
-                            ))
-                            .size(11.0)
-                            .color(TEXT_PRIMARY),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(format_duration_editorial(row.duration_secs))
-                                    .size(10.0)
-                                    .monospace()
-                                    .color(TEXT_SECONDARY),
-                            );
-                        });
-                    });
-                    ui.add_space(3.0);
-                }
-            }
-        });
-    }
-}
-
-fn paint_registration_ticks(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
-    let tick = 7.0_f32;
-    let stroke = egui::Stroke::new(1.0_f32, color);
-    // Top-left
-    painter.line_segment([rect.left_top(), rect.left_top() + egui::vec2(tick, 0.0)], stroke);
-    painter.line_segment([rect.left_top(), rect.left_top() + egui::vec2(0.0, tick)], stroke);
-    // Top-right
-    painter.line_segment([rect.right_top(), rect.right_top() - egui::vec2(tick, 0.0)], stroke);
-    painter.line_segment([rect.right_top(), rect.right_top() + egui::vec2(0.0, tick)], stroke);
-    // Bottom-left
-    painter.line_segment([rect.left_bottom(), rect.left_bottom() + egui::vec2(tick, 0.0)], stroke);
-    painter.line_segment([rect.left_bottom(), rect.left_bottom() - egui::vec2(0.0, tick)], stroke);
-    // Bottom-right
-    painter.line_segment([rect.right_bottom(), rect.right_bottom() - egui::vec2(tick, 0.0)], stroke);
-    painter.line_segment([rect.right_bottom(), rect.right_bottom() - egui::vec2(0.0, tick)], stroke);
-}
-
-fn wrapped_stat_cell(
-    ui: &mut egui::Ui,
-    kicker: &str,
-    value: &str,
-    sub: &str,
-    value_col: egui::Color32,
-) {
-    egui::Frame::new()
-        .fill(BG_WELL)
-        .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-        .inner_margin(egui::Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 3.0;
-            ui.label(swiss_kicker(kicker, TEXT_MUTED));
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(value)
-                        .size(15.5)
-                        .monospace()
-                        .strong()
-                        .color(value_col),
-                )
-                .wrap(),
-            );
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(sub)
-                        .size(10.0)
-                        .monospace()
-                        .color(TEXT_SECONDARY),
-                )
-                .wrap(),
-            );
-        });
-}
-
-fn render_artist_grid_cell(ui: &mut egui::Ui, a: &crate::wrapped::RankedArtist) {
-    egui::Frame::new()
-        .fill(BG_WELL)
-        .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-        .inner_margin(egui::Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 3.0;
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!("{:02}", a.rank))
-                        .size(10.5)
-                        .monospace()
-                        .strong()
-                        .color(ACCENT_SIGNAL),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(format!("{:.1}%", a.share_pct))
-                            .size(10.5)
-                            .monospace()
-                            .color(TEXT_SECONDARY),
-                    );
-                });
-            });
-            ui.add(egui::Label::new(editorial_text(&a.name, 16.5, TEXT_PRIMARY)).wrap());
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} · {} tracks",
-                    format_duration_editorial(a.seconds),
-                    a.distinct_tracks
-                ))
-                .size(10.0)
-                .monospace()
-                .color(TEXT_MUTED),
-            );
-        });
-}
-
-fn colophon_row(ui: &mut egui::Ui, label: &str, value: &str) {
-    ui.label(swiss_kicker(label, TEXT_MUTED));
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(value)
-                .size(11.0)
-                .monospace()
-                .strong()
-                .color(TEXT_PRIMARY),
-        )
-        .wrap(),
-    );
-    ui.end_row();
-}
-
-fn render_ledger_tracks_block(ui: &mut egui::Ui, report: &WrappedReport) {
-    ui.label(swiss_kicker("TOP RECORDINGS", TEXT_MUTED));
-    ui.add_space(6.0);
-    for tr in report.top_tracks.iter().take(12) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(
-                egui::RichText::new(format!("{:02}", tr.rank))
-                    .size(10.0)
-                    .monospace()
-                    .color(if tr.rank == 1 { ACCENT_SIGNAL } else { TEXT_MUTED }),
-            );
-            ui.label(
-                egui::RichText::new(truncate_str(&tr.title, 26))
-                    .size(11.5)
-                    .color(TEXT_PRIMARY),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{}x · {}",
-                        tr.play_count,
-                        format_duration_editorial(tr.seconds)
-                    ))
-                    .size(10.0)
-                    .monospace()
-                    .color(TEXT_SECONDARY),
-                );
-            });
-        });
-        ui.add_space(3.0);
-    }
-}
-
-fn render_ledger_artists_block(ui: &mut egui::Ui, report: &WrappedReport) {
-    ui.label(swiss_kicker("TOP ARTISTS", TEXT_MUTED));
-    ui.add_space(6.0);
-    for art in report.top_artists.iter().take(10) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(
-                egui::RichText::new(format!("{:02}", art.rank))
-                    .size(10.0)
-                    .monospace()
-                    .color(if art.rank == 1 { ACCENT_SIGNAL } else { TEXT_MUTED }),
-            );
-            ui.label(
-                egui::RichText::new(truncate_str(&art.name, 26))
-                    .size(11.5)
-                    .color(TEXT_PRIMARY),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{:.1}% · {}",
-                        art.share_pct,
-                        format_duration_editorial(art.seconds)
-                    ))
-                    .size(10.0)
-                    .monospace()
-                    .color(TEXT_SECONDARY),
-                );
-            });
-        });
-        ui.add_space(3.0);
-    }
-}
-
-impl AudioPlayerApp {
     fn render_bottom_transport(&mut self, ctx: &egui::Context) {
         let compact = ctx.screen_rect().width() < 920.0;
 
@@ -7793,7 +6615,6 @@ impl AudioPlayerApp {
                     )
                     .clicked()
                     {
-                        self.wrapped.flush();
                         self.engine.send(AudioCommand::Stop);
                     }
 
@@ -8499,7 +7320,7 @@ impl AudioPlayerApp {
                     } else {
                         ("GLOBAL: OFF".to_string(), INK_MUTE)
                     };
-                    stamp_tag(ui, &pill_txt, pill_col, pill_col.linear_multiply(0.55));
+                    stamp_tag(ui, &pill_txt, pill_col);
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ghost_button(ui, "✕", None)
@@ -8723,11 +7544,6 @@ impl AudioPlayerApp {
 
                             for &action in HotkeyAction::ALL {
                                 if action.category() != cat {
-                                    continue;
-                                }
-                                if action == HotkeyAction::TabWrapped
-                                    && !self.wrapped.is_edition_active()
-                                {
                                     continue;
                                 }
                                 let binding = self.config.hotkeys.binding(action);
@@ -9055,9 +7871,6 @@ enum UiIcon {
     Lyrics,
     Keyboard,
     JumpDown,
-    ChevronLeft,
-    ChevronRight,
-    Sync,
 }
 
 fn paint_ui_icon(painter: &egui::Painter, rect: egui::Rect, icon: UiIcon, color: egui::Color32) {
@@ -9309,46 +8122,6 @@ fn paint_ui_icon(painter: &egui::Painter, rect: egui::Rect, icon: UiIcon, color:
             painter.line_segment([egui::pos2(c.x - ah, c.y + s * 0.18), egui::pos2(c.x, c.y + s * 0.58)], stroke);
             painter.line_segment([egui::pos2(c.x + ah, c.y + s * 0.18), egui::pos2(c.x, c.y + s * 0.58)], stroke);
         }
-        UiIcon::ChevronLeft => {
-            painter.line_segment(
-                [egui::pos2(c.x + s * 0.25, c.y - s * 0.62), egui::pos2(c.x - s * 0.35, c.y)],
-                stroke,
-            );
-            painter.line_segment(
-                [egui::pos2(c.x - s * 0.35, c.y), egui::pos2(c.x + s * 0.25, c.y + s * 0.62)],
-                stroke,
-            );
-        }
-        UiIcon::ChevronRight => {
-            painter.line_segment(
-                [egui::pos2(c.x - s * 0.25, c.y - s * 0.62), egui::pos2(c.x + s * 0.35, c.y)],
-                stroke,
-            );
-            painter.line_segment(
-                [egui::pos2(c.x + s * 0.35, c.y), egui::pos2(c.x - s * 0.25, c.y + s * 0.62)],
-                stroke,
-            );
-        }
-        UiIcon::Sync => {
-            let r = s * 0.62;
-            let mut top_arc = Vec::with_capacity(9);
-            let mut bot_arc = Vec::with_capacity(9);
-            for i in 0..=8 {
-                let t = i as f32 / 8.0;
-                let a1 = -2.65 + t * 2.15;
-                top_arc.push(egui::pos2(c.x + r * a1.cos(), c.y + r * a1.sin()));
-                let a2 = 0.48 + t * 2.15;
-                bot_arc.push(egui::pos2(c.x + r * a2.cos(), c.y + r * a2.sin()));
-            }
-            if let (Some(&t_end), Some(&b_end)) = (top_arc.last(), bot_arc.last()) {
-                painter.add(egui::Shape::line(top_arc, stroke));
-                painter.add(egui::Shape::line(bot_arc, stroke));
-                painter.line_segment([t_end, t_end + egui::vec2(-s * 0.32, -s * 0.14)], stroke);
-                painter.line_segment([t_end, t_end + egui::vec2(-s * 0.04, -s * 0.34)], stroke);
-                painter.line_segment([b_end, b_end + egui::vec2(s * 0.32, s * 0.14)], stroke);
-                painter.line_segment([b_end, b_end + egui::vec2(s * 0.04, s * 0.34)], stroke);
-            }
-        }
     }
 }
 
@@ -9587,6 +8360,109 @@ fn clean_lyrics_source(doc: &LyricsDocument) -> String {
     }
 }
 
+/// Explicitly bind the embedded Win32 `.ico` resource (ID 1) as both `ICON_BIG` (taskbar / Alt-Tab)
+/// and `ICON_SMALL` on the borderless `eframe` window so Windows 10/11 always displays Sonora's icon.
+#[cfg(target_os = "windows")]
+fn apply_win32_taskbar_icon() -> bool {
+    use std::ffi::c_void;
+
+    const IMAGE_ICON: u32 = 1;
+    const LR_DEFAULTSIZE: u32 = 0x0040;
+    const LR_SHARED: u32 = 0x8000;
+    const WM_SETICON: u32 = 0x0080;
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const GCLP_HICON: i32 = -14;
+    const GCLP_HICONSM: i32 = -34;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CYSMICON: i32 = 50;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(lpModuleName: *const u16) -> *mut c_void;
+        fn GetCurrentProcessId() -> u32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn LoadImageW(
+            hInst: *mut c_void,
+            name: *const u16,
+            img_type: u32,
+            cx: i32,
+            cy: i32,
+            fuLoad: u32,
+        ) -> *mut c_void;
+        fn GetSystemMetrics(nIndex: i32) -> i32;
+        fn EnumWindows(
+            lpEnumFunc: extern "system" fn(*mut c_void, isize) -> i32,
+            lParam: isize,
+        ) -> i32;
+        fn GetWindowThreadProcessId(hWnd: *mut c_void, lpdwProcessId: *mut u32) -> u32;
+        fn IsWindowVisible(hWnd: *mut c_void) -> i32;
+        fn SendMessageW(hWnd: *mut c_void, msg: u32, wParam: usize, lParam: isize) -> isize;
+        fn SetClassLongPtrW(hWnd: *mut c_void, nIndex: i32, dwNewLong: isize) -> usize;
+    }
+
+    struct SearchCtx {
+        pid: u32,
+        hwnd: *mut c_void,
+    }
+
+    extern "system" fn enum_cb(hwnd: *mut c_void, lparam: isize) -> i32 {
+        unsafe {
+            let ctx = &mut *(lparam as *mut SearchCtx);
+            let mut win_pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut win_pid);
+            if win_pid == ctx.pid && IsWindowVisible(hwnd) != 0 {
+                ctx.hwnd = hwnd;
+                return 0;
+            }
+            1
+        }
+    }
+
+    unsafe {
+        let mut search = SearchCtx {
+            pid: GetCurrentProcessId(),
+            hwnd: std::ptr::null_mut(),
+        };
+        EnumWindows(enum_cb, (&mut search as *mut SearchCtx) as isize);
+        if search.hwnd.is_null() {
+            return false;
+        }
+
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let res_id = std::ptr::without_provenance::<u16>(1);
+        let big = LoadImageW(
+            hinst,
+            res_id,
+            IMAGE_ICON,
+            0,
+            0,
+            LR_DEFAULTSIZE | LR_SHARED,
+        );
+        let sm_w = GetSystemMetrics(SM_CXSMICON).max(16);
+        let sm_h = GetSystemMetrics(SM_CYSMICON).max(16);
+        let small = LoadImageW(hinst, res_id, IMAGE_ICON, sm_w, sm_h, LR_SHARED);
+
+        if !big.is_null() {
+            SendMessageW(search.hwnd, WM_SETICON, ICON_BIG, big as isize);
+            SetClassLongPtrW(search.hwnd, GCLP_HICON, big as isize);
+        }
+        if !small.is_null() {
+            SendMessageW(search.hwnd, WM_SETICON, ICON_SMALL, small as isize);
+            SetClassLongPtrW(search.hwnd, GCLP_HICONSM, small as isize);
+        }
+        true
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_win32_taskbar_icon() -> bool {
+    true
+}
+
 fn prefers_reduced_motion() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -9678,6 +8554,87 @@ fn swiss_module(
         ui.add_space(10.0);
         add_body(ui);
     });
+}
+
+/// Flow-wrapped horizontal row with exact per-line height (never inherits multi-line Grid heights).
+fn flow_row<R>(
+    ui: &mut egui::Ui,
+    line_height: f32,
+    spacing: egui::Vec2,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let w = ui.available_width().max(1.0);
+    let max_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(w, line_height));
+    ui.allocate_new_ui(
+        egui::UiBuilder::new()
+            .max_rect(max_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)),
+        |ui| {
+            ui.spacing_mut().item_spacing = spacing;
+            add_contents(ui)
+        },
+    )
+    .inner
+}
+
+/// Two-column responsive settings row: aligned label column on left, constrained body on right.
+fn settings_row(
+    ui: &mut egui::Ui,
+    label_w: f32,
+    label: &str,
+    add_body: impl FnOnce(&mut egui::Ui),
+) {
+    let full_w = ui.available_width();
+    if full_w < label_w + 210.0 {
+        ui.vertical(|ui| {
+            ui.set_width(full_w);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.label(swiss_kicker(label, INK_MUTE));
+            add_body(ui);
+        });
+    } else {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = SPACE_LG;
+            ui.allocate_ui_with_layout(
+                egui::vec2(label_w, CONTROL_H_COMPACT),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.label(swiss_kicker(label, INK_MUTE));
+                },
+            );
+            let right_w = ui.available_width().max(80.0);
+            ui.vertical(|ui| {
+                ui.set_width(right_w);
+                ui.set_max_width(right_w);
+                add_body(ui);
+            });
+        });
+    }
+}
+
+/// Top/bottom scroll fade masks matching `BG_CHASSIS` when ScrollArea overflows.
+fn apply_scroll_fade_masks<R>(
+    ui: &egui::Ui,
+    scroll_out: &egui::scroll_area::ScrollAreaOutput<R>,
+) {
+    let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+    let top_fade = if scroll_out.state.offset.y > 4.0 {
+        16.0
+    } else {
+        0.0
+    };
+    let bot_fade = if max_scroll - scroll_out.state.offset.y > 4.0 {
+        20.0
+    } else {
+        0.0
+    };
+    paint_vertical_fade_mask(
+        ui.painter(),
+        scroll_out.inner_rect,
+        BG_CHASSIS,
+        top_fade,
+        bot_fade,
+    );
 }
 
 /// Confirm / commit action button (used only inside dialogs/forms; Play/Pause is the sole solid orange CTA).
@@ -9862,7 +8819,7 @@ fn toggle_chip(
 }
 
 /// Borderless / recessed read-only telemetry stamp — visually distinct from interactive buttons.
-fn stamp_tag(ui: &mut egui::Ui, text: &str, fg: egui::Color32, _border: egui::Color32) {
+fn stamp_tag(ui: &mut egui::Ui, text: &str, fg: egui::Color32) {
     egui::Frame::new()
         .fill(BG_WELL)
         .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))

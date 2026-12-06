@@ -39,7 +39,7 @@ private enum class MobileTab(val code: String, val label: String) {
   Lyrics("03", "LYRICS"),
   Dsp("04", "DSP/DSD"),
   MixEq("05", "MIX/EQ"),
-  Wrapped("06", "WRAPPED"),
+  Plugins("06", "PLUGINS"),
 }
 
 class MainActivity : ComponentActivity() {
@@ -139,15 +139,9 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
   val coverBitmap by vm.coverBitmap.collectAsStateWithLifecycle()
   val toast by vm.toastMessage.collectAsStateWithLifecycle()
   val fetchingLyrics by vm.fetchingLyrics.collectAsStateWithLifecycle()
-  val wrappedState by vm.wrapped.collectAsStateWithLifecycle()
+  val pluginsState by vm.plugins.collectAsStateWithLifecycle()
 
   var activeTab by remember { mutableStateOf(MobileTab.Playing) }
-
-  LaunchedEffect(state.wrappedEditionActive) {
-    if (!state.wrappedEditionActive && activeTab == MobileTab.Wrapped) {
-      activeTab = MobileTab.Playing
-    }
-  }
 
   val audioPicker = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -165,19 +159,11 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
     }
   }
 
-  val wrappedExportLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.CreateDocument("application/json"),
-  ) { uri ->
-    if (uri != null) {
-      vm.exportWrappedToUri(uri)
-    }
-  }
-
-  val wrappedImportLauncher = rememberLauncherForActivityResult(
+  val pluginImportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument(),
   ) { uri ->
     if (uri != null) {
-      vm.importWrappedFromUri(uri)
+      vm.importPluginFromUri(uri)
     }
   }
 
@@ -297,16 +283,13 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
         }
 
         SwissHairline()
-        val visibleTabs = remember(state.wrappedEditionActive) {
-          MobileTab.entries.filter { it != MobileTab.Wrapped || state.wrappedEditionActive }
-        }
         Row(
           modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp, vertical = 6.dp),
           horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
-          visibleTabs.forEach { tab ->
+          MobileTab.entries.forEach { tab ->
             val selected = activeTab == tab
             Column(
               horizontalAlignment = Alignment.CenterHorizontally,
@@ -415,15 +398,16 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
           onResetMuteSolo = { vm.resetMuteSolo() },
         )
 
-        MobileTab.Wrapped -> WrappedScreen(
-          wrapped = wrappedState,
-          onSelectPeriod = { vm.setWrappedPeriod(it) },
-          onSetSamplePreview = { vm.setWrappedSamplePreview(it) },
-          onTriggerSync = { vm.triggerWrappedSync(it) },
-          onToggleAutoSync = { vm.setWrappedAutoSync(!wrappedState.sync.autoSyncLan) },
-          onCreateTopPlaylist = { vm.createWrappedTopPlaylist() },
-          onExportJson = { wrappedExportLauncher.launch("sonora-wrapped-sync.json") },
-          onImportJson = { wrappedImportLauncher.launch(arrayOf("application/json", "*/*")) },
+        MobileTab.Plugins -> PluginsScreen(
+          plugins = pluginsState,
+          onReload = { vm.reloadPlugins() },
+          onInstallStarterPack = { vm.installStarterPlugins() },
+          onImportJson = { pluginImportLauncher.launch(arrayOf("application/json", "*/*")) },
+          onToggleEnabled = { id, en -> vm.setPluginEnabled(id, en) },
+          onSetParam = { id, pid, v -> vm.setPluginParam(id, pid, v) },
+          onMovePlugin = { id, dir -> vm.movePlugin(id, dir) },
+          onResetParams = { vm.resetPluginParams(it) },
+          onDeletePlugin = { vm.deletePlugin(it) },
         )
       }
 

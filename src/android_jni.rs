@@ -9,7 +9,6 @@ use jni::JNIEnv;
 
 use crate::audio::android_engine::{SonoraMobileEngine, VISUALIZER_FLOAT_LEN};
 use crate::config::AppConfig;
-use crate::wrapped::WrappedPeriod;
 
 static ENGINE: OnceLock<Mutex<SonoraMobileEngine>> = OnceLock::new();
 
@@ -440,86 +439,93 @@ pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeGetLyricsR
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeGetWrappedJson<'local>(
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeGetPluginsJson<'local>(
     mut env: JNIEnv<'local>,
     _cls: JClass,
-    period_key: JString,
-    include_sample: jboolean,
 ) -> JString<'local> {
-    let key = jstr_to_string(&mut env, period_key);
-    let period = WrappedPeriod::from_key(&key);
-    let sample = include_sample == JNI_TRUE;
-    let json = with_engine(|eng| {
-        let payload = eng.wrapped.ui_payload(period, sample);
-        serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
-    })
-    .unwrap_or_else(|| "{}".to_string());
+    let json = with_engine(|eng| eng.plugins_snapshot_json()).unwrap_or_else(|| "{}".into());
     string_to_jstr(&mut env, &json)
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeTriggerWrappedSync(
-    mut env: JNIEnv,
-    _cls: JClass,
-    target_addr: JString,
-) {
-    let raw = jstr_to_string(&mut env, target_addr);
-    let trimmed = raw.trim().to_string();
-    with_engine(|eng| {
-        eng.wrapped.trigger_sync(if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.as_str())
-        });
-    });
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeSetWrappedAutoSync(
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeReloadPlugins(
     _env: JNIEnv,
     _cls: JClass,
-    enabled: jboolean,
 ) {
-    with_engine(|eng| eng.wrapped.set_auto_sync_lan(enabled == JNI_TRUE));
+    with_engine(|eng| eng.reload_plugins());
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeExportWrappedSyncJson<'local>(
-    mut env: JNIEnv<'local>,
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeInstallStarterPlugins(
+    _env: JNIEnv,
     _cls: JClass,
-) -> JString<'local> {
-    let raw = with_engine(|eng| eng.wrapped.export_bundle_json()).unwrap_or_else(|| "{}".into());
-    string_to_jstr(&mut env, &raw)
+) -> jint {
+    with_engine(|eng| eng.install_starter_plugins() as jint).unwrap_or(0)
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeImportWrappedSyncJson<'local>(
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeImportPluginJson<'local>(
     mut env: JNIEnv<'local>,
     _cls: JClass,
     raw_json: JString,
 ) -> JString<'local> {
     let raw = jstr_to_string(&mut env, raw_json);
-    let msg = with_engine(|eng| match eng.wrapped.import_bundle_json(&raw) {
-        Ok(sum) => format!(
-            "MERGED {} (+{} ADDED / {} UPDATED)",
-            sum.peer_name.to_uppercase(),
-            sum.added_events,
-            sum.updated_events
-        ),
-        Err(err) => format!("SYNC IMPORT FAILED · {}", err),
-    })
-    .unwrap_or_else(|| "Engine unavailable".to_string());
+    let msg = with_engine(|eng| eng.import_plugin_json(&raw))
+        .unwrap_or_else(|| "Engine unavailable".into());
     string_to_jstr(&mut env, &msg)
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeCreateWrappedTopPlaylist(
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeDeletePlugin(
     mut env: JNIEnv,
     _cls: JClass,
-    period_key: JString,
+    plugin_id: JString,
 ) {
-    let key = jstr_to_string(&mut env, period_key);
-    with_engine(|eng| {
-        let _ = eng.create_wrapped_top_playlist(&key);
-    });
+    let id = jstr_to_string(&mut env, plugin_id);
+    with_engine(|eng| eng.delete_plugin(&id));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeSetPluginEnabled(
+    mut env: JNIEnv,
+    _cls: JClass,
+    plugin_id: JString,
+    enabled: jboolean,
+) {
+    let id = jstr_to_string(&mut env, plugin_id);
+    with_engine(|eng| eng.set_plugin_enabled(&id, enabled == JNI_TRUE));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeSetPluginParam(
+    mut env: JNIEnv,
+    _cls: JClass,
+    plugin_id: JString,
+    param_id: JString,
+    value: jfloat,
+) {
+    let pid = jstr_to_string(&mut env, plugin_id);
+    let param = jstr_to_string(&mut env, param_id);
+    with_engine(|eng| eng.set_plugin_param(&pid, &param, value));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeMovePlugin(
+    mut env: JNIEnv,
+    _cls: JClass,
+    plugin_id: JString,
+    direction: jint,
+) {
+    let pid = jstr_to_string(&mut env, plugin_id);
+    with_engine(|eng| eng.move_plugin(&pid, direction));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeResetPluginParams(
+    mut env: JNIEnv,
+    _cls: JClass,
+    plugin_id: JString,
+) {
+    let pid = jstr_to_string(&mut env, plugin_id);
+    with_engine(|eng| eng.reset_plugin_params(&pid));
 }

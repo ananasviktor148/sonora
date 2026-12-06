@@ -38,9 +38,15 @@ fun LyricsScreen(
   var editBuf by remember { mutableStateOf("") }
   val lyrics = state.lyrics
   val listState = rememberLazyListState()
+  val plainListState = rememberLazyListState()
 
   val activeLine = remember(lyrics, state.position, state.lyricsOffsetMs) {
     lyrics?.activeLineIndex(state.position, state.lyricsOffsetMs) ?: -1
+  }
+
+  LaunchedEffect(state.trackInfo?.filePath, lyrics) {
+    listState.scrollToItem(0)
+    plainListState.scrollToItem(0)
   }
 
   LaunchedEffect(activeLine, state.config.lyricsAutoScroll) {
@@ -244,6 +250,7 @@ fun LyricsScreen(
     } else {
       val fontSp = state.config.lyricsFontSize.coerceIn(12f, 28f).sp
       LazyColumn(
+        state = plainListState,
         modifier = Modifier
           .fillMaxWidth()
           .weight(1f)
