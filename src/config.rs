@@ -214,11 +214,116 @@ impl Default for MultiChannelSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum EqFilterType {
+    #[default]
+    Peak,
+    LowShelf,
+    HighShelf,
+    LowPass,
+    HighPass,
+    BandPass,
+    Notch,
+}
+
+impl EqFilterType {
+    pub fn apo_code(self) -> &'static str {
+        match self {
+            Self::Peak => "PK",
+            Self::LowShelf => "LSC",
+            Self::HighShelf => "HSC",
+            Self::LowPass => "LP",
+            Self::HighPass => "HP",
+            Self::BandPass => "BP",
+            Self::Notch => "NO",
+        }
+    }
+
+    pub fn from_apo_code(code: &str) -> Self {
+        match code.to_ascii_uppercase().as_str() {
+            "LS" | "LSC" | "LSQ" => Self::LowShelf,
+            "HS" | "HSC" | "HSQ" => Self::HighShelf,
+            "LP" | "LPQ" => Self::LowPass,
+            "HP" | "HPQ" => Self::HighPass,
+            "BP" => Self::BandPass,
+            "NO" | "NOTCH" => Self::Notch,
+            _ => Self::Peak,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum EqChannelTarget {
+    #[default]
+    All,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomEqBand {
+    pub freq_hz: f32,
+    pub gain_db: f32,
+    #[serde(default = "default_custom_eq_q")]
+    pub q: f32,
+    #[serde(default)]
+    pub filter_type: EqFilterType,
+    #[serde(default)]
+    pub channel: EqChannelTarget,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_custom_eq_q() -> f32 {
+    1.414
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl CustomEqBand {
+    pub fn new(freq_hz: f32) -> Self {
+        Self {
+            freq_hz: freq_hz.clamp(20.0, 20_000.0),
+            gain_db: 0.0,
+            q: 1.414,
+            filter_type: EqFilterType::Peak,
+            channel: EqChannelTarget::All,
+            enabled: true,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        if self.freq_hz >= 1000.0 {
+            let khz = self.freq_hz / 1000.0;
+            if (khz - khz.round()).abs() < 0.05 {
+                format!("{}k", khz.round() as u32)
+            } else {
+                format!("{:.1}k", khz)
+            }
+        } else {
+            format!("{}", self.freq_hz.round() as u32)
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EqSettings {
     pub enabled: bool,
     pub preamp_db: f32,
     pub bands_db: [f32; 10],
+    #[serde(default)]
+    pub custom_bands: Vec<CustomEqBand>,
+    #[serde(default)]
+    pub prevent_clipping: bool,
+    /// Stereo balance: -1.0 (full Left) .. 0.0 (Center) .. +1.0 (full Right)
+    #[serde(default)]
+    pub balance: f32,
+    #[serde(default)]
+    pub swap_lr: bool,
+    #[serde(default)]
+    pub mono: bool,
     pub preset_name: String,
 }
 
@@ -228,8 +333,149 @@ impl Default for EqSettings {
             enabled: false,
             preamp_db: 0.0,
             bands_db: [0.0; 10],
+            custom_bands: Vec::new(),
+            prevent_clipping: false,
+            balance: 0.0,
+            swap_lr: false,
+            mono: false,
             preset_name: "Flat".to_string(),
         }
+    }
+}
+
+impl EqSettings {
+    /// Parse an Equalizer APO / Peace / AutoEQ `.txt` profile into `EqSettings`.
+    /// Supports `Preamp: -4.2 dB` and `Filter N: ON PK Fc 105 Hz Gain 3.5 dB Q 0.71`.
+    pub fn import_apo_text(&mut self, text: &str) -> usize {
+        let mut parsed_preamp: Option<f32> = None;
+        let mut imported: Vec<CustomEqBand> = Vec::new();
+        let mut cur_channel = EqChannelTarget::All;
+
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let lower = line.to_ascii_lowercase();
+            if let Some(rest) = lower.strip_prefix("channel:") {
+                let r = rest.trim();
+                cur_channel = if r == "l" || r == "left" {
+                    EqChannelTarget::Left
+                } else if r == "r" || r == "right" {
+                    EqChannelTarget::Right
+                } else {
+                    EqChannelTarget::All
+                };
+                continue;
+            }
+            if let Some(rest) = lower.strip_prefix("preamp:") {
+                if let Some(tok) = rest.split_whitespace().next() {
+                    if let Ok(db) = tok.parse::<f32>() {
+                        parsed_preamp = Some(db.clamp(-24.0, 24.0));
+                    }
+                }
+                continue;
+            }
+            if lower.starts_with("filter") {
+                if let Some((_, rhs)) = line.split_once(':') {
+                    let tokens: Vec<&str> = rhs.split_whitespace().collect();
+                    if tokens.len() < 4 {
+                        continue;
+                    }
+                    let enabled = !tokens[0].eq_ignore_ascii_case("OFF");
+                    let filter_type = EqFilterType::from_apo_code(tokens[1]);
+                    let mut freq_hz = None;
+                    let mut gain_db = 0.0f32;
+                    let mut q = 1.414f32;
+                    let mut i = 2;
+                    while i + 1 < tokens.len() {
+                        match tokens[i].to_ascii_lowercase().as_str() {
+                            "fc" => {
+                                if let Ok(v) = tokens[i + 1].parse::<f32>() {
+                                    freq_hz = Some(v.clamp(20.0, 20_000.0));
+                                }
+                                i += 2;
+                            }
+                            "gain" => {
+                                if let Ok(v) = tokens[i + 1].parse::<f32>() {
+                                    gain_db = v.clamp(-24.0, 24.0);
+                                }
+                                i += 2;
+                            }
+                            "q" => {
+                                if let Ok(v) = tokens[i + 1].parse::<f32>() {
+                                    q = v.clamp(0.1, 18.0);
+                                }
+                                i += 2;
+                            }
+                            _ => i += 1,
+                        }
+                    }
+                    if let Some(hz) = freq_hz {
+                        imported.push(CustomEqBand {
+                            freq_hz: hz,
+                            gain_db,
+                            q,
+                            filter_type,
+                            channel: cur_channel,
+                            enabled,
+                        });
+                    }
+                }
+            }
+        }
+
+        if !imported.is_empty() || parsed_preamp.is_some() {
+            self.bands_db = [0.0; 10];
+            self.custom_bands = imported;
+            self.custom_bands.sort_by(|a, b| {
+                a.freq_hz
+                    .partial_cmp(&b.freq_hz)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            if let Some(pre) = parsed_preamp {
+                self.preamp_db = pre;
+            }
+            self.enabled = true;
+            self.preset_name = "APO Imported".to_string();
+        }
+        self.custom_bands.len()
+    }
+
+    /// Export current EQ settings as standard Equalizer APO / Peace `.txt` config.
+    pub fn export_apo_text(&self) -> String {
+        let mut out = String::new();
+        out.push_str("# Exported from Sonora Hi-Res Audio Player (Equalizer APO / Peace format)\n");
+        out.push_str(&format!("Preamp: {:.1} dB\n", self.preamp_db));
+        let mut idx = 1usize;
+        for (i, &gain) in self.bands_db.iter().enumerate() {
+            if gain.abs() > 0.05 {
+                let code = match i {
+                    0 => "LSC",
+                    9 => "HSC",
+                    _ => "PK",
+                };
+                out.push_str(&format!(
+                    "Filter {}: ON {} Fc {:.0} Hz Gain {:.1} dB Q 1.41\n",
+                    idx, code, EQ_FREQUENCIES[i], gain
+                ));
+                idx += 1;
+            }
+        }
+        for b in &self.custom_bands {
+            let state_str = if b.enabled { "ON" } else { "OFF" };
+            out.push_str(&format!(
+                "Filter {}: {} {} Fc {:.0} Hz Gain {:.1} dB Q {:.2}\n",
+                idx,
+                state_str,
+                b.filter_type.apo_code(),
+                b.freq_hz,
+                b.gain_db,
+                b.q
+            ));
+            idx += 1;
+        }
+        out
     }
 }
 
@@ -324,11 +570,44 @@ impl Default for AutoVolumeSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoUpdateSettings {
+    /// Automatically check GitHub Releases for newer versions on startup (throttled to 6h).
+    pub enabled: bool,
+    /// Automatically download the installer in the background when a new version is found.
+    pub auto_download: bool,
+    /// Version tag skipped by the user (e.g. "1.1.0"); manual checks still display it.
+    pub skipped_version: Option<String>,
+    /// Unix timestamp (seconds) of the last completed update check.
+    pub last_checked_unix: u64,
+}
+
+impl Default for AutoUpdateSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_download: true,
+            skipped_version: None,
+            last_checked_unix: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RepeatMode {
+    #[serde(alias = "All")]
     Off,
-    All,
     One,
+    Once,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -349,6 +628,8 @@ pub struct AppConfig {
     pub lyrics_auto_scroll: bool,
     pub shuffle: bool,
     pub repeat_mode: RepeatMode,
+    pub theme_mode: ThemeMode,
+    pub auto_update: AutoUpdateSettings,
     pub hotkeys: HotkeyConfig,
     pub plugins: PluginConfig,
 }
@@ -371,6 +652,8 @@ impl Default for AppConfig {
             lyrics_auto_scroll: true,
             shuffle: false,
             repeat_mode: RepeatMode::Off,
+            theme_mode: ThemeMode::System,
+            auto_update: AutoUpdateSettings::default(),
             hotkeys: HotkeyConfig::default(),
             plugins: PluginConfig::default(),
         }
@@ -421,6 +704,10 @@ impl AppConfig {
 
     pub fn plugins_dir() -> PathBuf {
         Self::data_dir().join("plugins")
+    }
+
+    pub fn updates_dir() -> PathBuf {
+        Self::data_dir().join("updates")
     }
 
     pub fn load() -> Self {

@@ -695,14 +695,20 @@ impl SonoraMobileEngine {
         if len == 0 {
             return;
         }
-        if !user_triggered && self.config.repeat_mode == RepeatMode::One {
+        if !user_triggered
+            && matches!(self.config.repeat_mode, RepeatMode::One | RepeatMode::Once)
+        {
+            if self.config.repeat_mode == RepeatMode::Once {
+                self.config.repeat_mode = RepeatMode::Off;
+                self.config.save();
+            }
             if let Some(idx) = self.current_index {
                 self.load_track(&pid, idx.min(len - 1), true);
                 return;
             }
         }
         if self.config.shuffle && len > 1 {
-            let allow_wrap = user_triggered || self.config.repeat_mode == RepeatMode::All;
+            let allow_wrap = user_triggered;
             if let Some(next) =
                 self.shuffle_deck
                     .next_index(&pid, len, self.current_index, allow_wrap)
@@ -716,7 +722,7 @@ impl SonoraMobileEngine {
         match self.current_index {
             Some(idx) if idx + 1 < len => self.load_track(&pid, idx + 1, true),
             Some(_) => {
-                if user_triggered || self.config.repeat_mode == RepeatMode::All {
+                if user_triggered {
                     self.load_track(&pid, 0, true);
                 } else {
                     self.state = PlaybackState::Stopped;
@@ -774,9 +780,9 @@ impl SonoraMobileEngine {
 
     pub fn cycle_repeat(&mut self) {
         self.config.repeat_mode = match self.config.repeat_mode {
-            RepeatMode::Off => RepeatMode::All,
-            RepeatMode::All => RepeatMode::One,
-            RepeatMode::One => RepeatMode::Off,
+            RepeatMode::Off => RepeatMode::One,
+            RepeatMode::One => RepeatMode::Once,
+            RepeatMode::Once => RepeatMode::Off,
         };
         self.config.save();
     }

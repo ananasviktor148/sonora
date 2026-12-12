@@ -1,20 +1,25 @@
 <div align="center">
 
-# SONORA
+# SONORA · ATELIER R1
 
 **Studio-Grade Hi-Res Audio Player for Windows & Android**
 
 [![Rust](https://img.shields.io/badge/Built%20in-Rust%202021-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
+[![Version](https://img.shields.io/badge/Release-v1.0.0-E45224?style=flat-square)](https://github.com/ananasviktor148/sonora/releases)
 [![Windows](https://img.shields.io/badge/Windows-x64%20Native-0078D6?style=flat-square&logo=windows)](https://github.com/ananasviktor148/sonora/releases)
 [![Android](https://img.shields.io/badge/Android-ARM64%20API%2026%2B-3DDC84?style=flat-square&logo=android)](https://github.com/ananasviktor148/sonora/releases)
 [![DSD](https://img.shields.io/badge/DSD-DSD64%20%E2%80%93%20DSD512%20%2B%20DoP%20v1.1-E85D04?style=flat-square)](#native-dsd-engine--dop-v11)
 [![DSP](https://img.shields.io/badge/DSP-64--Bit%20Float%20Pipeline-2B9348?style=flat-square)](#audio-signal-pipeline)
 
-*Universal PCM & Native DSD512 playback · 64-bit Sinc Upsampler · 1.0–7.1 Surround · 10-Band Biquad EQ · Custom DSP & Extension Plugins · ITU-R BS.1770-4 Loudness · Synchronized Lyrics Studio*
+*Braun / Dieter Rams Atelier R1 Light & Dark UI (OS Theme Sync) · Universal PCM & Native DSD512 · 64-Bit Sinc Upsampler · Peace Equalizer APO Studio · 1.0–7.1 Surround · Custom DSP & Extension Plugins · ITU-R BS.1770-4 Loudness · Synced Lyrics · Built-In Auto-Updater*
 
 <br />
 
-<img src="docs/images/now-playing.png" alt="Sonora — Now Playing Studio View" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/now-playing-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/now-playing.png" />
+  <img src="docs/images/now-playing.png" alt="Sonora Atelier R1 — Now Playing Studio View" width="100%" />
+</picture>
 
 </div>
 
@@ -22,29 +27,48 @@
 
 ## Visual Tour
 
-### 01 · Playing — Signal Path, 2048-pt FFT Spectrum & Synchronized Lyrics
-The main studio deck surfaces your entire audio chain at a glance (`IN → DSP → OUT`, with live DAC sample-rate clamp detection), paired with a calibrated `0..-60 dBFS` 48-band FFT spectrum analyzer with peak-hold caps, an 8-channel Peak/RMS meter bridge, virtualized playlists, and a synchronized Lyrics Studio sidebar with `FOLLOW` auto-scroll lock and automatic scroll-to-top on every new track.
+### 01 · Playing — Atelier R1 Light & Dark, Ink Curve FFT & Floating Command Dock
+Inspired by Braun / Dieter Rams tactile industrial hardware, **Atelier R1** automatically syncs with your OS Light/Dark theme (`AUTO / LIGHT / DARK`). The main studio deck surfaces your live signal chain (`IN → DSP → OUT`), a calibrated `0..-60 dBFS` **Ink Curve** 2048-pt FFT spectrum analyzer with vermilion peak-hold markers, an 8-channel Peak/RMS meter bridge, a visible **Playlists Deck**, a synchronized **Lyrics Studio** sidebar (with `FOLLOW` lock and auto-scroll-to-top on every track), and the **Variant D Floating Command Dock** featuring 3-state Repeat (`Off` → `Loop` → `Repeat 1 Time`).
 
-<p align="center">
-  <img src="docs/images/now-playing.png" alt="Sonora Now Playing View" width="96%" />
-</p>
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/now-playing.png" alt="Sonora Atelier R1 — Light Mode (Warm Alabaster)" width="100%" />
+      <p align="center"><sub><b>Atelier Light</b> · Warm Matte Alabaster (<code>#ECEAE4</code>)</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/images/now-playing-dark.png" alt="Sonora Atelier R1 — Dark Mode (Anodized Black)" width="100%" />
+      <p align="center"><sub><b>Atelier Dark</b> · Anodized Black (<code>#151513</code>)</sub></p>
+    </td>
+  </tr>
+</table>
 
-### 02 · Upsampler & DSD — 64-Bit Sinc Oversampling & Native DSD64–DSD512
-Switch seamlessly between **Bit-Perfect Bypass**, integer-family oversampling (`2×`, `4×`, `8×`), or fixed target rates up to **768 kHz** on desktop (**192 kHz** on Android) using 64-bit floating-point windowed-sinc filters (`64–512` taps). Native `.dsf` and `.dff` files decode directly via a byte-LUT linear-phase Blackman-Harris FIR decimator (`88.2 / 176.4 / 352.8 kHz` DXD) or bit-exact **DoP v1.1** (`0x05/0xFA`), alongside the **ITU-R BS.1770-4 / EBU R128 Auto Adjust Playback Volume** engine.
+### 02 · Upsampler & DSD — Quick Audio Profiles & Collapsible Pro Audio Engine
+Pick one of three one-click **Quick Audio Profiles** (*Bit-Perfect*, *Hi-Res Smooth*, or *Studio Max*) or adjust plain-English controls for **Upsampling**, **Auto-Level Volume** (`ITU-R BS.1770-4 / EBU R128`), and **DSD Playback**. Expand the **Advanced Audio Engine** drawer anytime for full control over integer-family (`2×/4×/8×`) and fixed rates up to **768 kHz** (**192 kHz** on Android), `64–512`-tap windowed-sinc filters, ultrasonic DSD LPF (`24–50 kHz`), bit-exact **DoP v1.1**, headroom trim, and target LUFS.
 
 <p align="center">
   <img src="docs/images/upsampler-dsd.png" alt="Sonora Upsampler and DSD Engine" width="96%" />
 </p>
 
-### 04 · Equalizer — 10-Band 64-Bit Biquad EQ
-Sculpt your headphone or speaker curve across **10 octave bands (`31 Hz – 16 kHz`)** plus dedicated digital **Preamp** using 64-bit double-precision Direct Form II biquads. Choose from 8 tuned studio presets (*Flat, Audiophile Warm, Studio Reference, Vocal Clarity, Deep Bass, Classical Hall, Jazz Club, Electronic*) or toggle instant bit-transparent bypass (`E`).
+### 03 · Multi-Channel — ITU-R BS.775 Downmix Matrix & Discrete Channel Mixer
+Play `1.0` through `7.1` PCM and multi-channel SACD DSD tracks via native multi-channel passthrough, normalized **ITU-R BS.775** stereo downmix, or **Headphone Spatial Crossfeed**. Trim Center, Surround, and LFE (`.1`) levels independently and isolate or mute any channel in real time on the discrete console meter strip.
 
 <p align="center">
-  <img src="docs/images/equalizer.png" alt="Sonora 10-Band 64-Bit Equalizer" width="96%" />
+  <img src="docs/images/multichannel.png" alt="Sonora Multi-Channel Routing and Mixer" width="96%" />
+</p>
+
+### 04 · Equalizer — Peace Equalizer APO Parametric Studio (64-Bit Biquad)
+A full **Peace / Equalizer APO**-inspired parametric workstation powered by 64-bit double-precision Direct Form II biquads:
+- **10 core octave bands (`31 Hz – 16 kHz`)** + **unlimited custom frequency bands (`20 Hz – 20 kHz`)** with per-band **Filter Type** (`PK`, `LSC`, `HSC`, `LP`, `HP`, `BP`, `NO`), exact **Hz**, **Q factor**, **Channel target** (`All / Left / Right`), and individual **On/Off**.
+- **True Analytical Biquad Magnitude Curve** (`20 Hz – 20 kHz`) + **Prevent Clipping (`NO-CLIP ON`)** automatic preamp calculation from exact peak magnitude.
+- **Instant A / B Compare** (`A`, `B`, `A→B`), **Equalizer APO / AutoEQ `.txt` Import & Export**, 10 built-in studio/headphone presets (including *Harman Over-Ear* & *De-Ess*), plus **L/R Balance**, **Mono Sum**, and **Swap L/R**.
+
+<p align="center">
+  <img src="docs/images/equalizer.png" alt="Sonora Peace Parametric Equalizer Studio" width="96%" />
 </p>
 
 ### 05 · Plugins — Custom 64-Bit DSP Rack & App Extensions
-Load self-contained plugin folders (`manifest.json`) on both **Windows** and **Android** — no recompilation needed for declarative DSP graphs, or drop in compiled native **C-ABI v1** `.dll`/`.so` processors. Reorder signal inserts live, tweak generated parameter sliders in real time, install the built-in 3-plugin **Studio Pack** in one click, or scaffold new plugin templates right inside the UI.
+Load self-contained plugin folders (`manifest.json`) on both **Windows** and **Android** — zero recompilation needed for declarative 64-bit DSP graphs, or drop in compiled native **C-ABI v1** `.dll`/`.so` processors. Reorder signal inserts live, tweak auto-generated parameter sliders in real time, install the built-in 3-plugin **Studio Pack** in one click, or scaffold new plugin templates right inside the UI.
 
 <p align="center">
   <img src="docs/images/plugins.png" alt="Sonora Custom Plugin Host" width="96%" />
@@ -75,7 +99,8 @@ Sonora processes audio through a lock-free, real-time 64-bit floating-point pipe
         │                                             ITU-R BS.775 Downmix · Crossfeed · M/S
         │                                                              │
         │                                                              ▼
-        │                                             10-Band 64-Bit Biquad Equalizer
+        │                                             Peace Parametric 64-Bit Equalizer
+        │                                             10-Band + Custom Filters · No-Clip · L/R
         │                                                              │
         │                                                              ▼
         │                                             Custom Plugin DSP Chain (64-bit)
@@ -93,49 +118,40 @@ Sonora processes audio through a lock-free, real-time 64-bit floating-point pipe
 
 ## Full Feature Breakdown
 
+### Atelier R1 Adaptive Light & Dark UI
+- **Live OS Theme Sync (`AUTO / LIGHT / DARK`)**: Automatically follows Windows (`AppsUseLightTheme`) and Android (`isSystemInDarkTheme()`) system appearance, with instant one-click manual override.
+- **Variant D Floating Command Dock**: Circular Braun vermilion Play/Pause, wide precision seek rail with hover time preview, linear volume slider, clickable `DSP ON` indicator, and 3-state Repeat (`Off` → `Loop` → `Repeat 1 Time` with an in-loop `1` badge that auto-resets after one replay).
+- **Visible Playlists Deck**: Always-accessible playlist switcher at the top of the sidebar with track counts, drag-and-drop file/folder/M3U8 import, and non-repeating Fisher-Yates `ShuffleDeck`.
+
+### Built-In Auto-Updater (Desktop)
+- **Automatic GitHub Releases Checks**: Quietly checks `ananasviktor148/sonora` releases in the background on startup (throttled to every 6 hours) with zero impact on audio playback.
+- **Background Download & Silent In-Place Upgrade**: Streams verified HTTPS Windows installers (`Sonora-Setup-*.exe`) from trusted GitHub release hosts with live progress, verifies PE headers, and lets you click **Install & Restart** to upgrade and relaunch Sonora automatically.
+- **Full Control**: Click the top-bar `v1.0.0` badge anytime to check manually, read release notes, skip a version, or toggle auto-check / background download.
+
 ### Universal Format & Decoder Engine
 - **Native Rust PCM (Symphonia)**: Gapless-ready decoding for `FLAC`, `WAV`, `ALAC`, `AIFF`, `CAF`, `MP3`, `AAC`, `M4A`, `OGG/Vorbis`, and `MKV/WebM`.
 - **Universal FFmpeg Fallback (Desktop)**: Automatically decodes `Opus`, `WavPack (.wv)`, `Monkey's Audio (.ape)`, `WMA`, `AC-3`, `DTS`, `TrueHD`, DST-compressed `DFF`, and media containers whenever `ffmpeg` is available on `PATH`.
-- **5 Built-In Studio Reference Tracks**: Playable out-of-the-box reference catalog (including `192 kHz/24-bit`, `352.8 kHz/32-bit`, `DSD64`, `5.1 DSD128`, and `7.1` spatial mixes with synced lyrics) to test every DSP stage immediately.
+- **5 Built-In Studio Reference Tracks**: Playable out-of-the-box reference catalog (`192 kHz/24-bit`, `352.8 kHz/32-bit`, `DSD64`, `5.1 DSD128`, and `7.1` spatial mixes with synced lyrics) to test every DSP stage immediately.
 
-### 64-Bit Hi-Res Sinc Upsampler
-- Modes: **Bypass (Bit-Perfect)**, **2× / 4× / 8× Integer-Family Oversampling**, or **Fixed Rate** (`44.1` through `768 kHz` on desktop; up to `192 kHz` on Android).
-- Filter quality from **64-tap Fast** to **512-tap Reference Blackman-Harris 2 Cubic** with selectable roll-off (**Sharp**, **Balanced**, **Gentle**).
-- Digital headroom attenuation (`0.0` to `-6.0 dB`) and optional **Soft-Clip Peak Limiter** to prevent inter-sample clipping.
-
-### Native DSD Engine & DoP v1.1
-- Direct `.dsf` and uncompressed `.dff` support from **DSD64 (2.8 MHz)** up to **DSD512 (22.6 MHz)**, including multi-channel SACD layouts.
-- High-speed **byte-LUT linear-phase Blackman-Harris FIR decimator** outputting `88.2 kHz`, `176.4 kHz`, or `352.8 kHz (DXD Studio)` 32-bit float PCM.
-- Selectable ultrasonic low-pass filter (`24 / 30 / 40 / 50 kHz`), **+6 dB SACD Gain Compensation**, and **bit-exact DoP v1.1** passthrough on desktop DACs (automatically bypassing all post-DSP stages).
+### 64-Bit Hi-Res Sinc Upsampler & Native DSD Engine
+- **Quick Profiles + Pro Engine**: Choose *Bit-Perfect*, *Hi-Res Smooth*, or *Studio Max* in one click, or open the **Advanced Audio Engine** drawer for `2×/4×/8×` integer oversampling, fixed rates up to `768 kHz`, `64–512`-tap Blackman-Harris 2 Cubic filters, selectable roll-off, headroom trim (`0` to `-6 dB`), and soft-clip peak limiting.
+- **Native DSD64 – DSD512 & DoP v1.1**: Direct `.dsf` / `.dff` decoding via byte-LUT linear-phase FIR decimation (`88.2 / 176.4 / 352.8 kHz DXD`), selectable ultrasonic LPF (`24–50 kHz`), `+6 dB` SACD gain compensation, and bit-exact **DoP v1.1** passthrough.
 
 ### Auto Adjust Playback Volume (AudioGate Loudness Engine)
-- Three non-destructive real-time modes: **Off**, **Song** (per-track leveling), and **Album** (preserves album track-to-track dynamics).
-- Full **ITU-R BS.1770-4 / EBU R128** multi-channel K-weighted integrated loudness & peak analyzer with embedded `REPLAYGAIN_*` / `R128_*` tag priority.
-- `-1.0 dBFS` anti-clipping ceiling, click-free `45 ms` gain ramping, and persistent disk loudness cache.
-
-### Multi-Channel Surround (`1.0 – 7.1`)
-- Native multi-channel passthrough or **ITU-R BS.775** normalized stereo downmix (`Auto`, `Stereo`, `Passthrough`).
-- Independent **Center**, **Surround**, and **LFE** gain trimmers, **Headphone Spatial Crossfeed**, per-channel **Mute / Solo**, and live 8-channel Peak / RMS VU meters.
+- Non-destructive **Off**, **Song**, and **Album** modes backed by **ITU-R BS.1770-4 / EBU R128** multi-channel K-weighted integrated loudness & peak analysis, embedded `REPLAYGAIN_*` / `R128_*` tag priority, `-1.0 dBFS` anti-clipping ceiling, click-free `45 ms` gain ramping, and persistent disk caching.
 
 ### Synchronized Lyrics Studio
-- Load `.lrc`, Enhanced LRC, `.srt`, `.vtt`, or `.txt` (automatic UTF-8 / UTF-16 BOM decoding), or fetch synced lyrics via **LRCLIB** (plus custom plugin lyrics providers).
-- Inline lyrics editor with a live **Timestamp Stamper**, sync offset fine-tuning (`±500 ms`), sidecar file saving, and tag embedding on desktop.
-- Smooth `FOLLOW` auto-scroll lock that automatically resets to the top whenever a new song starts.
-
-### Persistent Playlists & Non-Repeating Shuffle
-- Create, switch, rename, duplicate, reorder, and delete playlists; right-click or use menus to copy tracks across playlists.
-- Drag-and-drop audio files, folders, lyrics, and `.m3u` / `.m3u8` playlists (full import & export).
-- Fisher-Yates **`ShuffleDeck`** with playback history ensures every track plays once per cycle without repeats.
+- Loads `.lrc`, Enhanced LRC, `.srt`, `.vtt`, and `.txt` (UTF-8 / UTF-16 BOM), or fetches synced lyrics from **LRCLIB** and custom plugin lyrics providers.
+- Includes an inline lyrics editor with live **Timestamp Stamper**, sync offset (`±500 ms`), sidecar saving, tag embedding, `FOLLOW` auto-scroll lock, and automatic scroll-to-top when starting a new song.
 
 ### Configurable In-App & System-Wide Global Hotkeys
-- Live rebinding modal (`F1` or `KEYS` button) with collision resolution.
-- Windows system-wide background shortcuts (`RegisterHotKey`), hardware media keys (`Play/Pause`, `Next`, `Prev`, `Stop`), and Android hardware/Bluetooth `MediaSession` controls.
+- Live rebinding modal (`F1` or `KEYS` button) with automatic duplicate resolution, Windows system-wide background shortcuts (`RegisterHotKey`), hardware media keys (`Play/Pause`, `Next`, `Prev`, `Stop`), and Android `MediaSession` controls.
 
 ---
 
 ## Custom Plugin System
 
-Plugins live in self-contained folders inside your Sonora `plugins/` directory (click **OPEN FOLDER** in `05 · PLUGINS` on Desktop, or manage them in `06 · PLUGINS` on Android). Every plugin is defined by a `manifest.json`.
+Plugins live in self-contained folders inside your Sonora `plugins/` directory (click **OPEN FOLDER** in **Plugins** on Desktop, or manage them in the Plugins tab on Android). Every plugin is defined by a `manifest.json`.
 
 ### Declarative 64-Bit DSP Graph Example (`manifest.json`)
 Zero-compilation real-time DSP graphs support `gain`, `biquad` (`low_pass`, `high_pass`, `band_pass`, `notch`, `peaking`, `low_shelf`, `high_shelf`), `tube_saturate`, `tape_saturate`, `stereo_width`, `compressor`, `delay`, `dc_block`, and `dry_wet`:
@@ -181,18 +197,18 @@ Extensions (`"kind": "extension"` or `"hybrid"`) can define:
 - **`hooks.now_playing_file`**: Writes formatted track telemetry (e.g. for OBS/stream overlays) on track start, pause, and stop.
 - **`hooks.webhook_url`**: Sends JSON playback event payloads asynchronously.
 - **`hooks.command`** *(Desktop)*: Launches a custom CLI command with templated arguments.
-- **`metadata_rules`**: Regex/substring cleanup rules applied to track metadata.
+- **`metadata_rules`**: Substring/regex cleanup rules applied to track metadata.
 
 ---
 
 ## Downloads
 
-Prebuilt installers are published under **[GitHub Releases](https://github.com/ananasviktor148/sonora/releases)**:
+Prebuilt installers are published under **[GitHub Releases](https://github.com/ananasviktor148/sonora/releases)** (and Windows desktop installs check for updates automatically):
 
 | Platform | Artifact | Notes |
 |---|---|---|
-| **Windows (x64)** | `Sonora-Setup-1.0.0-x64.exe` | Inno Setup 6 installer with Start Menu/Desktop shortcuts & optional Hi-Res file associations |
-| **Android (`arm64-v8a`)** | `Sonora-1.0.0-arm64.apk` | Android 8.0+ (API 26+), Jetpack Compose UI + native `libsonora_core.so` engine |
+| **Windows (x64)** | `Sonora-Setup-1.0.0-x64.exe` | Inno Setup 6 installer with Start Menu/Desktop shortcuts, optional Hi-Res file associations, and silent auto-update relaunch |
+| **Android (`arm64-v8a`)** | `Sonora-1.0.0-arm64.apk` | Android 8.0+ (API 26+), Atelier R1 Jetpack Compose UI + native `libsonora_core.so` engine |
 
 ---
 
@@ -236,8 +252,8 @@ All bindings can be inspected and customized live via **`F1`** or the top-bar **
 | `Left` / `Right` (`Shift+Left` / `Shift+Right`) | — | Seek `-5s` / `+5s` (`-30s` / `+30s`) |
 | `Up` / `Down` | `Ctrl+Alt+Up` / `Ctrl+Alt+Down` | Volume `+5%` / `-5%` |
 | `M` | `Ctrl+Alt+Shift+M` | Mute / Unmute |
-| `S` / `R` / `A` / `E` / `L` | — | Toggle Shuffle / Cycle Repeat / Cycle Auto Volume / Toggle EQ / Toggle Lyrics |
+| `S` / `R` / `A` / `E` / `L` | — | Toggle Shuffle / Cycle Repeat (`Off → Loop → 1×`) / Cycle Auto Volume / Toggle EQ / Toggle Lyrics |
 | `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+Shift+N` | — | Add Files / Add Folder / New Playlist |
 | `Ctrl+F` or `/` | — | Filter Playlist |
-| `1`–`5` | — | Switch Views (`01 · Playing` … `05 · Plugins`) |
+| `1`–`5` | — | Switch Views (`Playing`, `Upsampler`, `Multi-Channel`, `EQ`, `Plugins`) |
 | `F1` | — | Open Hotkeys & Global Shortcuts Settings |

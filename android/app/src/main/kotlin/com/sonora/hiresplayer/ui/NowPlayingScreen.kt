@@ -247,8 +247,8 @@ fun NowPlayingScreen(
         )
         SwissSecondaryButton("⏭", onClick = onNext)
         val (repLbl, repAccent) = when (state.config.repeatMode) {
-          "All" -> "RPT ALL" to Signal
-          "One" -> "RPT 1" to Brass
+          "One" -> "RPT" to Brass
+          "Once" -> "RPT 1" to Mint
           else -> "RPT" to null
         }
         SwissGhostButton(label = repLbl, onClick = onCycleRepeat, accent = repAccent)

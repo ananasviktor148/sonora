@@ -1,20 +1,48 @@
 package com.sonora.hiresplayer.ui.theme
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 
-// Swiss Grid · High-Contrast Dark Editorial · Tactile Minimal Palette (exact match to desktop Sonora)
-val Ground = Color(0xFF09090B)      // matte carbon
-val Surface = Color(0xFF0E0E11)     // architectural panel
-val SurfaceAlt = Color(0xFF141418)  // tactile lift
-val Well = Color(0xFF060608)        // recessed meter well
-val Rule = Color(0xFF23232A)        // 1px hairline border
-val RuleStrong = Color(0xFF3A3A44)  // focused 1px hairline
+// Atelier R1 Live Light (Alabaster) & Dark (Anodized Black) Palette — synced with OS theme
+var atelierDarkMode by mutableStateOf(true)
 
-val Ink = Color(0xFFF5F5F2)         // gallery paper white
-val InkDim = Color(0xFF9D9DA6)      // editorial neutral
-val InkMute = Color(0xFF5E5E68)     // index & grid captions
+val Ground: Color
+  get() = if (atelierDarkMode) Color(0xFF151513) else Color(0xFFECEAE4)
 
-val Signal = Color(0xFFE85D2A)      // Braun International Orange
-val Brass = Color(0xFFD4B46A)       // brushed champagne brass
-val Mint = Color(0xFF3CC88C)        // bit-perfect / RMS LED
-val Alert = Color(0xFFE5484D)       // mute / clip / delete LED
+val Surface: Color
+  get() = if (atelierDarkMode) Color(0xFF1E1E1B) else Color(0xFFF6F4EF)
+
+val SurfaceAlt: Color
+  get() = if (atelierDarkMode) Color(0xFF262622) else Color(0xFFE3E0D8)
+
+val Well: Color
+  get() = if (atelierDarkMode) Color(0xFF191916) else Color(0xFFF4F1EB)
+
+val Rule: Color
+  get() = if (atelierDarkMode) Color(0xFF2C2B27) else Color(0xFFD4D0C7)
+
+val RuleStrong: Color
+  get() = if (atelierDarkMode) Color(0xFF42403A) else Color(0xFFC4BFB5)
+
+val Ink: Color
+  get() = if (atelierDarkMode) Color(0xFFF1EEE7) else Color(0xFF1A1A18)
+
+val InkDim: Color
+  get() = if (atelierDarkMode) Color(0xFFABA79D) else Color(0xFF5A5852)
+
+val InkMute: Color
+  get() = if (atelierDarkMode) Color(0xFF7A776E) else Color(0xFF8A877E)
+
+val Signal: Color
+  get() = if (atelierDarkMode) Color(0xFFEA5B2D) else Color(0xFFE45224)
+
+val Brass: Color
+  get() = if (atelierDarkMode) Color(0xFFE8A54B) else Color(0xFFC48418)
+
+val Mint: Color
+  get() = if (atelierDarkMode) Color(0xFF4CAF50) else Color(0xFF2E8B57)
+
+val Alert: Color
+  get() = if (atelierDarkMode) Color(0xFFEF5350) else Color(0xFFD63638)

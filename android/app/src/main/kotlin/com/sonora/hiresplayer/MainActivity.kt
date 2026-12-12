@@ -64,9 +64,7 @@ class MainActivity : ComponentActivity() {
     }
 
     setContent {
-      SonoraTheme {
-        SonoraAppRoot()
-      }
+      SonoraAppRoot()
     }
   }
 
@@ -170,6 +168,7 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
   val openAudioFiles = { audioPicker.launch(arrayOf("*/*")) }
   val openLyricsFile = { lyricsPicker.launch(arrayOf("*/*")) }
 
+  SonoraTheme(themeMode = state.config.themeMode) {
   Scaffold(
     containerColor = Ground,
     topBar = {
@@ -201,12 +200,30 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
           )
           Spacer(Modifier.width(6.dp))
           Text(
-            text = "№ 01",
+            text = "ATELIER R1",
             fontFamily = TechnicalMono,
-            fontSize = 10.sp,
+            fontSize = 9.5.sp,
             color = InkMute,
           )
           Spacer(Modifier.weight(1f))
+
+          val themeLbl = when (state.config.themeMode) {
+            "Light" -> "LIGHT"
+            "Dark" -> "DARK"
+            else -> "AUTO"
+          }
+          SwissGhostButton(
+            label = themeLbl,
+            onClick = {
+              val nextMode = when (state.config.themeMode) {
+                "System" -> "Light"
+                "Light" -> "Dark"
+                else -> "System"
+              }
+              vm.updateConfig { it.copy(themeMode = nextMode) }
+            },
+          )
+          Spacer(Modifier.width(6.dp))
 
           state.trackInfo?.let { info ->
             val pill = if (info.isDsd) info.codec else "${info.format} ${formatRate(state.outputSampleRate)}"
@@ -432,5 +449,6 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
         }
       }
     }
+  }
   }
 }

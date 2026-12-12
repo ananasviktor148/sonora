@@ -140,6 +140,10 @@ data class ConfigUi(
   val eqEnabled: Boolean = false,
   val eqPreampDb: Float = 0.0f,
   val eqBandsDb: List<Float> = List(10) { 0f },
+  val eqPreventClipping: Boolean = false,
+  val eqBalance: Float = 0.0f,
+  val eqSwapLr: Boolean = false,
+  val eqMono: Boolean = false,
   val eqPresetName: String = "Flat",
   val autoVolMode: String = "Off",
   val autoVolTargetLufs: Float = -16.0f,
@@ -149,6 +153,7 @@ data class ConfigUi(
   val lyricsAutoScroll: Boolean = true,
   val shuffle: Boolean = false,
   val repeatMode: String = "Off",
+  val themeMode: String = "System",
 ) {
   fun toRustJson(): String {
     val root = JSONObject()
@@ -185,6 +190,10 @@ data class ConfigUi(
     val bands = JSONArray()
     for (i in 0 until 10) bands.put(eqBandsDb.getOrElse(i) { 0f }.toDouble())
     eq.put("bands_db", bands)
+    eq.put("prevent_clipping", eqPreventClipping)
+    eq.put("balance", eqBalance.toDouble())
+    eq.put("swap_lr", eqSwapLr)
+    eq.put("mono", eqMono)
     eq.put("preset_name", eqPresetName)
     root.put("eq", eq)
 
@@ -199,6 +208,7 @@ data class ConfigUi(
     root.put("lyrics_auto_scroll", lyricsAutoScroll)
     root.put("shuffle", shuffle)
     root.put("repeat_mode", repeatMode)
+    root.put("theme_mode", themeMode)
     return root.toString()
   }
 }
@@ -448,6 +458,10 @@ object SonoraJsonParser {
       eqEnabled = eq?.optBoolean("enabled", false) ?: false,
       eqPreampDb = eq?.optDouble("preamp_db", 0.0)?.toFloat() ?: 0.0f,
       eqBandsDb = bands,
+      eqPreventClipping = eq?.optBoolean("prevent_clipping", false) ?: false,
+      eqBalance = eq?.optDouble("balance", 0.0)?.toFloat() ?: 0.0f,
+      eqSwapLr = eq?.optBoolean("swap_lr", false) ?: false,
+      eqMono = eq?.optBoolean("mono", false) ?: false,
       eqPresetName = eq?.optString("preset_name", "Flat") ?: "Flat",
       autoVolMode = av?.optString("mode", "Off") ?: "Off",
       autoVolTargetLufs = av?.optDouble("target_lufs", -16.0)?.toFloat() ?: -16.0f,
@@ -457,6 +471,7 @@ object SonoraJsonParser {
       lyricsAutoScroll = c.optBoolean("lyrics_auto_scroll", true),
       shuffle = c.optBoolean("shuffle", false),
       repeatMode = c.optString("repeat_mode", "Off"),
+      themeMode = c.optString("theme_mode", "System"),
     )
   }
 }

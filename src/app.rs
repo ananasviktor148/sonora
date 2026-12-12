@@ -17,8 +17,9 @@ use crate::audio::loudness::{
 use crate::audio::ringbuf::{MAX_METER_CHANNELS, VISUALIZER_FFT_SIZE};
 use crate::audio::{AudioCommand, AudioEngine, AutoVolumeStatus, PlaybackState, PlaybackStatus};
 use crate::config::{
-    format_rate, AppConfig, AutoVolumeMode, DownmixMode, DsdOutputMode, EqSettings, FilterRolloff,
-    RepeatMode, ResamplerQuality, UpsampleMode, EQ_LABELS, STANDARD_SAMPLE_RATES,
+    format_rate, AppConfig, AutoVolumeMode, CustomEqBand, DownmixMode, DsdOutputMode,
+    EqChannelTarget, EqFilterType, EqSettings, FilterRolloff, RepeatMode, ResamplerQuality,
+    ThemeMode, UpsampleMode, EQ_FREQUENCIES, EQ_LABELS, STANDARD_SAMPLE_RATES,
 };
 use crate::hotkeys::manager::GlobalHotkeyManager;
 use crate::hotkeys::{HotkeyAction, HotkeyCategory, HotkeyCode, HotkeyCombo, HotkeyScope};
@@ -29,48 +30,162 @@ use crate::playlists::{
 use crate::plugins::{
     self, DspRuntime, PlaybackEventPayload, PluginKind, PluginRegistry, PluginsUiSnapshot,
 };
+use crate::updater::{
+    format_bytes, now_unix_secs, open_url_in_browser, UpdateManager, UpdateState, CURRENT_VERSION,
+    GITHUB_RELEASES_PAGE, GITHUB_REPO,
+};
 
-// ── Centralized Sonora Design Tokens (P3 · Industrial Hi-Fi Studio) ──────────
-// Surfaces
-const BG_CHASSIS: egui::Color32 = egui::Color32::from_rgb(11, 11, 13); // #0B0B0D app canvas
-const BG_PANEL: egui::Color32 = egui::Color32::from_rgb(17, 17, 20); // #111114 sidebars / bars
-const BG_CARD: egui::Color32 = egui::Color32::from_rgb(22, 22, 27); // #16161B elevated modules
-const BG_CONTROL: egui::Color32 = egui::Color32::from_rgb(28, 28, 34); // #1C1C22 unified controls
-const BG_CONTROL_HOVER: egui::Color32 = egui::Color32::from_rgb(36, 36, 44); // #24242C hover lift
-const BG_WELL: egui::Color32 = egui::Color32::from_rgb(8, 8, 10); // #08080A recessed meter well
-// Hairline Borders
-const BORDER_SUBTLE: egui::Color32 = egui::Color32::from_rgb(38, 38, 46); // #26262E
-const BORDER_STRONG: egui::Color32 = egui::Color32::from_rgb(58, 58, 70); // #3A3A46
-// Typography (WCAG AA >= 4.5:1 on chassis & panel)
-const TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(242, 239, 233); // #F2EFE9 (~17:1)
-const TEXT_SECONDARY: egui::Color32 = egui::Color32::from_rgb(171, 170, 182); // #ABAAB6 (~8.3:1)
-const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(132, 132, 144); // #848490 (~5.1:1)
-// Semantic Signal & Status Colors (Color = Meaning)
-const ACCENT_SIGNAL: egui::Color32 = egui::Color32::from_rgb(240, 90, 40); // #F05A28 vermilion
-const ACCENT_SIGNAL_HOVER: egui::Color32 = egui::Color32::from_rgb(248, 108, 58);
-const STATUS_ACTIVE: egui::Color32 = egui::Color32::from_rgb(52, 211, 153); // #34D399 emerald
-const STATUS_WARN: egui::Color32 = egui::Color32::from_rgb(234, 179, 8); // #EAB308 amber
-const STATUS_DANGER: egui::Color32 = egui::Color32::from_rgb(239, 68, 68); // #EF4444 red
-// Geometry & Control Metrics
-const RADIUS_CONTROL: u8 = 3; // 3px controls, inputs, pills
-const RADIUS_PANEL: u8 = 6; // 6px cards, panels, modals
+// ── Atelier R1 Live Light / Dark Theme Engine (Braun / Dieter Rams Tactile) ─
+thread_local! {
+    static ATELIER_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[inline(always)]
+fn atelier_is_dark() -> bool {
+    ATELIER_DARK.with(|c| c.get())
+}
+
+#[inline(always)]
+fn set_atelier_dark(dark: bool) {
+    ATELIER_DARK.with(|c| c.set(dark));
+}
+
+#[inline(always)]
+fn bg_chassis() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(21, 21, 19) // #151513 anodized black
+    } else {
+        egui::Color32::from_rgb(236, 234, 228) // #ECEAE4 warm matte alabaster
+    }
+}
+#[inline(always)]
+fn bg_panel() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(21, 21, 19) // #151513 unified chassis
+    } else {
+        egui::Color32::from_rgb(236, 234, 228) // #ECEAE4 unified chassis
+    }
+}
+#[inline(always)]
+fn bg_card() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(30, 30, 27) // #1E1E1B floating dock & cards
+    } else {
+        egui::Color32::from_rgb(246, 244, 239) // #F6F4EF warm paper cards & dock
+    }
+}
+#[inline(always)]
+fn bg_control() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(38, 38, 34) // #262622 tactile control
+    } else {
+        egui::Color32::from_rgb(227, 224, 216) // #E3E0D8 subtle chip fill
+    }
+}
+#[inline(always)]
+fn bg_control_hover() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(48, 47, 42) // #302F2A hover lift
+    } else {
+        egui::Color32::from_rgb(218, 214, 205) // #DAD6CD hover lift
+    }
+}
+#[inline(always)]
+fn bg_well() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(25, 25, 22) // #191916 recessed well
+    } else {
+        egui::Color32::from_rgb(244, 241, 235) // #F4F1EB warm gallery well
+    }
+}
+#[inline(always)]
+fn border_subtle() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(44, 43, 39) // #2C2B27 1px hairline
+    } else {
+        egui::Color32::from_rgb(212, 208, 199) // #D4D0C7 1px hairline
+    }
+}
+#[inline(always)]
+fn border_strong() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(66, 64, 58) // #42403A dock & active border
+    } else {
+        egui::Color32::from_rgb(196, 191, 181) // #C4BFB5 dock & active border
+    }
+}
+#[inline(always)]
+fn text_primary() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(241, 238, 231) // #F1EEE7 warm ivory ink
+    } else {
+        egui::Color32::from_rgb(26, 26, 24) // #1A1A18 deep charcoal ink
+    }
+}
+#[inline(always)]
+fn text_secondary() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(171, 167, 157) // #ABA79D
+    } else {
+        egui::Color32::from_rgb(90, 88, 82) // #5A5852
+    }
+}
+#[inline(always)]
+fn text_muted() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(122, 119, 110) // #7A776E
+    } else {
+        egui::Color32::from_rgb(138, 135, 126) // #8A877E
+    }
+}
+#[inline(always)]
+fn accent_signal() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(234, 91, 45) // #EA5B2D Braun vermilion
+    } else {
+        egui::Color32::from_rgb(228, 82, 36) // #E45224 Braun vermilion
+    }
+}
+#[inline(always)]
+fn accent_signal_hover() -> egui::Color32 {
+    egui::Color32::from_rgb(245, 107, 61)
+}
+#[inline(always)]
+fn status_active() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(76, 175, 80) // #4CAF50 active green LED
+    } else {
+        egui::Color32::from_rgb(46, 139, 87) // #2E8B57 high-contrast emerald
+    }
+}
+#[inline(always)]
+fn status_warn() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(232, 165, 75) // #E8A54B warm amber
+    } else {
+        egui::Color32::from_rgb(196, 132, 24) // #C48418 readable amber on light
+    }
+}
+#[inline(always)]
+fn status_danger() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(239, 83, 80)
+    } else {
+        egui::Color32::from_rgb(214, 54, 56)
+    }
+}
+
+// Geometry & Control Metrics (Atelier R1 Tactile Hardware)
+const RADIUS_CONTROL: u8 = 6;
+const RADIUS_PANEL: u8 = 10;
 const CONTROL_H_COMPACT: f32 = 28.0;
 const CONTROL_H_STD: f32 = 32.0;
 
-// Semantic aliases wired directly to the centralized token table
-const GROUND: egui::Color32 = BG_CHASSIS;
-const SURFACE: egui::Color32 = BG_PANEL;
-const SURFACE_ALT: egui::Color32 = BG_CONTROL;
-const WELL: egui::Color32 = BG_WELL;
-const RULE: egui::Color32 = BORDER_SUBTLE;
-const RULE_STRONG: egui::Color32 = BORDER_STRONG;
-const INK: egui::Color32 = TEXT_PRIMARY;
-const INK_DIM: egui::Color32 = TEXT_SECONDARY;
-const INK_MUTE: egui::Color32 = TEXT_MUTED;
-const SIGNAL: egui::Color32 = ACCENT_SIGNAL;
-const BRASS: egui::Color32 = STATUS_WARN;
-const MINT: egui::Color32 = STATUS_ACTIVE;
-const ALERT: egui::Color32 = STATUS_DANGER;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EqBandSelection {
+    Core(usize),
+    Custom(usize),
+}
 
 const EDITORIAL_FONT: &str = "editorial";
 
@@ -187,7 +302,24 @@ pub struct AudioPlayerApp {
     new_plugin_name_buf: String,
     new_plugin_kind: PluginKind,
     show_plugin_author_spec: bool,
+    new_eq_freq_buf: String,
+    // Atelier R1 Live Theme, Simplified Upsampler & Peace EQ Studio
+    last_applied_dark: Option<bool>,
+    cached_sys_dark: bool,
+    last_sys_theme_check: Instant,
+    upsampler_adv_open: bool,
+    eq_selected_band: EqBandSelection,
+    eq_slot_is_b: bool,
+    eq_slot_b: EqSettings,
+    show_apo_modal: bool,
+    apo_text_buf: String,
     taskbar_icon_applied: bool,
+    // Automatic GitHub Releases updater
+    updater: UpdateManager,
+    show_update_modal: bool,
+    update_banner_dismissed_ver: Option<String>,
+    auto_update_boot_checked: bool,
+    app_started_at: Instant,
 }
 
 impl AudioPlayerApp {
@@ -278,7 +410,28 @@ impl AudioPlayerApp {
             new_plugin_name_buf: String::new(),
             new_plugin_kind: PluginKind::Dsp,
             show_plugin_author_spec: false,
+            new_eq_freq_buf: String::new(),
+            last_applied_dark: None,
+            cached_sys_dark: detect_system_dark_mode(&cc.egui_ctx),
+            last_sys_theme_check: Instant::now(),
+            upsampler_adv_open: false,
+            eq_selected_band: EqBandSelection::Core(0),
+            eq_slot_is_b: false,
+            eq_slot_b: EqSettings {
+                enabled: true,
+                preamp_db: -5.5,
+                bands_db: [5.5, 4.0, 1.5, -1.0, 0.0, 0.5, 2.0, 3.5, 1.0, -1.0],
+                preset_name: "Harman Over-Ear".into(),
+                ..Default::default()
+            },
+            show_apo_modal: false,
+            apo_text_buf: String::new(),
             taskbar_icon_applied: false,
+            updater: UpdateManager::new(AppConfig::updates_dir()),
+            show_update_modal: false,
+            update_banner_dismissed_ver: None,
+            auto_update_boot_checked: false,
+            app_started_at: Instant::now(),
         };
 
         // Pre-stage Track 01 of the active playlist (paused, ready to inspect or play)
@@ -337,7 +490,7 @@ impl AudioPlayerApp {
     fn push_config(&mut self) {
         self.config.save();
         self.engine
-            .send(AudioCommand::UpdateConfig(self.config.clone()));
+            .send(AudioCommand::UpdateConfig(Box::new(self.config.clone())));
     }
 
     fn add_audio_files_dialog(&mut self) {
@@ -857,7 +1010,13 @@ impl AudioPlayerApp {
         if len == 0 {
             return;
         }
-        if !user_triggered && self.config.repeat_mode == RepeatMode::One {
+        if !user_triggered
+            && matches!(self.config.repeat_mode, RepeatMode::One | RepeatMode::Once)
+        {
+            if self.config.repeat_mode == RepeatMode::Once {
+                self.config.repeat_mode = RepeatMode::Off;
+                self.config.save();
+            }
             if let Some(idx) = self.current_index {
                 self.load_from_playlist(&pid, idx.min(len - 1), true);
                 return;
@@ -865,7 +1024,7 @@ impl AudioPlayerApp {
         }
 
         if self.config.shuffle && len > 1 {
-            let allow_wrap = user_triggered || self.config.repeat_mode == RepeatMode::All;
+            let allow_wrap = user_triggered;
             if let Some(next) =
                 self.shuffle_deck
                     .next_index(&pid, len, self.current_index, allow_wrap)
@@ -878,7 +1037,7 @@ impl AudioPlayerApp {
         match self.current_index {
             Some(idx) if idx + 1 < len => self.load_from_playlist(&pid, idx + 1, true),
             Some(_) => {
-                if user_triggered || self.config.repeat_mode == RepeatMode::All {
+                if user_triggered {
                     self.load_from_playlist(&pid, 0, true);
                 }
             }
@@ -1295,16 +1454,16 @@ impl AudioPlayerApp {
 
     fn cycle_repeat_mode(&mut self, show_feedback: bool) {
         self.config.repeat_mode = match self.config.repeat_mode {
-            RepeatMode::Off => RepeatMode::All,
-            RepeatMode::All => RepeatMode::One,
-            RepeatMode::One => RepeatMode::Off,
+            RepeatMode::Off => RepeatMode::One,
+            RepeatMode::One => RepeatMode::Once,
+            RepeatMode::Once => RepeatMode::Off,
         };
         self.config.save();
         if show_feedback && self.config.hotkeys.show_toast_on_hotkey {
             let lbl = match self.config.repeat_mode {
                 RepeatMode::Off => "REPEAT · OFF",
-                RepeatMode::All => "REPEAT · ALL",
-                RepeatMode::One => "REPEAT · ONE TRACK",
+                RepeatMode::One => "REPEAT · TRACK (LOOP)",
+                RepeatMode::Once => "REPEAT · 1 TIME",
             };
             self.show_toast(lbl, false);
         }
@@ -1569,10 +1728,58 @@ impl AudioPlayerApp {
             }
         }
     }
+    fn sync_atelier_theme(&mut self, ctx: &egui::Context) {
+        if self.config.theme_mode == ThemeMode::System
+            && self.last_sys_theme_check.elapsed() >= Duration::from_secs(2)
+        {
+            self.cached_sys_dark = detect_system_dark_mode(ctx);
+            self.last_sys_theme_check = Instant::now();
+        }
+        let want_dark = if let Ok(env_theme) = std::env::var("SONORA_THEME") {
+            match env_theme.trim().to_ascii_lowercase().as_str() {
+                "dark" => true,
+                "light" => false,
+                _ => match self.config.theme_mode {
+                    ThemeMode::System => self.cached_sys_dark,
+                    ThemeMode::Light => false,
+                    ThemeMode::Dark => true,
+                },
+            }
+        } else {
+            match self.config.theme_mode {
+                ThemeMode::System => self.cached_sys_dark,
+                ThemeMode::Light => false,
+                ThemeMode::Dark => true,
+            }
+        };
+        set_atelier_dark(want_dark);
+        if self.last_applied_dark != Some(want_dark) {
+            apply_swiss_theme(ctx);
+            self.last_applied_dark = Some(want_dark);
+        }
+    }
+
+    fn cycle_theme_mode(&mut self, ctx: &egui::Context) {
+        self.config.theme_mode = match self.config.theme_mode {
+            ThemeMode::System => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Dark,
+            ThemeMode::Dark => ThemeMode::System,
+        };
+        self.cached_sys_dark = detect_system_dark_mode(ctx);
+        self.config.save();
+        self.sync_atelier_theme(ctx);
+        let msg = match self.config.theme_mode {
+            ThemeMode::System => "THEME · AUTO (SYSTEM)",
+            ThemeMode::Light => "THEME · ATELIER LIGHT",
+            ThemeMode::Dark => "THEME · ATELIER DARK",
+        };
+        self.show_toast(msg, false);
+    }
 }
 
 impl eframe::App for AudioPlayerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.sync_atelier_theme(ctx);
         if !self.taskbar_icon_applied {
             self.taskbar_icon_applied = apply_win32_taskbar_icon();
         }
@@ -1598,10 +1805,47 @@ impl eframe::App for AudioPlayerApp {
         self.update_album_art(ctx);
         self.update_visualizer();
 
+        // Trigger automatic background update check 2s after launch (throttled to 6h)
+        if !self.auto_update_boot_checked
+            && self.app_started_at.elapsed() >= Duration::from_secs(2)
+        {
+            self.auto_update_boot_checked = true;
+            if UpdateManager::should_auto_check(
+                self.config.auto_update.enabled,
+                self.config.auto_update.last_checked_unix,
+            ) {
+                self.updater.check_for_updates(
+                    false,
+                    self.config.auto_update.auto_download,
+                    self.config.auto_update.skipped_version.clone(),
+                );
+            }
+        }
+
+        // Persist last_checked_unix when a check completes
+        let upd_snap = self.updater.snapshot();
+        if let UpdateState::UpToDate {
+            checked_at_unix, ..
+        } = &upd_snap
+        {
+            if *checked_at_unix > self.config.auto_update.last_checked_unix {
+                self.config.auto_update.last_checked_unix = *checked_at_unix;
+                self.config.save();
+            }
+        } else if upd_snap.release().is_some() {
+            let now = now_unix_secs();
+            if now.saturating_sub(self.config.auto_update.last_checked_unix) > 60 {
+                self.config.auto_update.last_checked_unix = now;
+                self.config.save();
+            }
+        }
+
         if self.status.state == PlaybackState::Playing
             || self.spectrum.bands.iter().any(|&v| v > 0.005)
         {
             ctx.request_repaint_after(Duration::from_millis(16));
+        } else if upd_snap.is_busy() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         } else {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
@@ -1624,6 +1868,12 @@ impl eframe::App for AudioPlayerApp {
         if self.show_hotkeys_modal {
             self.render_hotkeys_modal(ctx);
         }
+        if self.show_apo_modal {
+            self.render_apo_import_export_modal(ctx);
+        }
+        if self.show_update_modal {
+            self.render_update_modal(ctx);
+        }
 
         // Minimalist Swiss drop overlay (1px dashed/crisp frame, zero blur/drop shadow)
         let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
@@ -1633,15 +1883,16 @@ impl eframe::App for AudioPlayerApp {
                 egui::Order::Foreground,
                 egui::Id::new("drop_overlay"),
             ));
+            let c = bg_chassis();
             painter.rect_filled(
                 screen,
                 egui::CornerRadius::ZERO,
-                egui::Color32::from_rgba_unmultiplied(9, 9, 11, 232),
+                egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 236),
             );
             painter.rect_stroke(
                 screen.shrink(32.0),
                 egui::CornerRadius::ZERO,
-                egui::Stroke::new(1.0_f32, SIGNAL),
+                egui::Stroke::new(1.0_f32, accent_signal()),
                 egui::StrokeKind::Inside,
             );
             painter.text(
@@ -1649,14 +1900,14 @@ impl eframe::App for AudioPlayerApp {
                 egui::Align2::CENTER_CENTER,
                 "DROP AUDIO, PLAYLISTS, OR LYRICS",
                 egui::FontId::new(22.0, egui::FontFamily::Name(EDITORIAL_FONT.into())),
-                INK,
+                text_primary(),
             );
             painter.text(
                 screen.center() + egui::vec2(0.0, 16.0),
                 egui::Align2::CENTER_CENTER,
                 "FLAC · DSF · DFF · WAV · ALAC · OPUS · WV · APE · M3U · M3U8 · LRC · SRT · TXT",
                 egui::FontId::monospace(11.0),
-                SIGNAL,
+                accent_signal(),
             );
         }
 
@@ -1671,16 +1922,18 @@ impl AudioPlayerApp {
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let is_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
 
-        let bar_fill = if is_focused {
-            egui::Color32::from_rgb(20, 20, 24)
+        let bar_fill = if atelier_is_dark() {
+            if is_focused {
+                egui::Color32::from_rgb(17, 17, 15)
+            } else {
+                egui::Color32::from_rgb(14, 14, 12)
+            }
+        } else if is_focused {
+            egui::Color32::from_rgb(230, 227, 220)
         } else {
-            egui::Color32::from_rgb(14, 14, 17)
+            egui::Color32::from_rgb(224, 221, 214)
         };
-        let top_highlight = if is_focused {
-            egui::Color32::from_rgb(42, 42, 50)
-        } else {
-            egui::Color32::from_rgb(26, 26, 32)
-        };
+        let top_highlight = border_subtle();
 
         egui::TopBottomPanel::top("macos_title_bar")
             .exact_height(36.0)
@@ -1765,8 +2018,8 @@ impl AudioPlayerApp {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
 
-                let unfocused_fill = egui::Color32::from_rgb(56, 56, 62);
-                let unfocused_rim = egui::Color32::from_rgb(74, 74, 82);
+                let unfocused_fill = border_strong();
+                let unfocused_rim = border_subtle();
                 let r = 6.0_f32;
 
                 // 1. Close button (#FF5F57)
@@ -1889,11 +2142,11 @@ impl AudioPlayerApp {
 
                 // ── Center: True Geometrically Centered macOS Unified Window Title ──
                 let title_ink = if is_focused {
-                    egui::Color32::from_rgb(232, 232, 236)
+                    text_primary()
                 } else {
-                    INK_MUTE
+                    text_muted()
                 };
-                let subtitle_ink = if is_focused { INK_DIM } else { INK_MUTE };
+                let subtitle_ink = if is_focused { text_secondary() } else { text_muted() };
 
                 let max_sub_chars = ((rect.width() - 360.0) / 7.2).clamp(14.0, 56.0) as usize;
                 let subtitle = if let Some(ref info) = self.track_info {
@@ -1922,7 +2175,7 @@ impl AudioPlayerApp {
                     0.0,
                     egui::TextFormat {
                         font_id: egui::FontId::proportional(12.0),
-                        color: INK_MUTE,
+                        color: text_muted(),
                         ..Default::default()
                     },
                 );
@@ -1945,9 +2198,9 @@ impl AudioPlayerApp {
                 let title_right = text_pos.x + title_w;
                 // Small live playback status LED immediately left of the centered title
                 let led_col = match self.status.state {
-                    PlaybackState::Playing => ACCENT_SIGNAL,
-                    PlaybackState::Paused => TEXT_MUTED,
-                    _ => BORDER_STRONG,
+                    PlaybackState::Playing => accent_signal(),
+                    PlaybackState::Paused => text_muted(),
+                    _ => border_strong(),
                 };
                 if text_pos.x > cluster_rect.right() + 18.0 {
                     painter.circle_filled(egui::pos2(text_pos.x - 10.0, cy), 3.0, led_col);
@@ -1958,36 +2211,36 @@ impl AudioPlayerApp {
                 if rect.width() >= 760.0 {
                     let (pill_text, pill_col) = if self.track_info.is_some() {
                         if self.status.is_dop {
-                            ("DoP v1.1".to_string(), STATUS_ACTIVE)
+                            ("DoP v1.1".to_string(), status_active())
                         } else if self.status.rate_clamped {
                             (
                                 format!(
                                     "CLAMPED · {}",
                                     format_rate(self.status.output_sample_rate).to_uppercase()
                                 ),
-                                STATUS_WARN,
+                                status_warn(),
                             )
                         } else if self.status.signal_path.bit_perfect {
-                            ("BIT-PERFECT".to_string(), STATUS_ACTIVE)
+                            ("BIT-PERFECT".to_string(), status_active())
                         } else if self.status.upsampled
                             || self.config.eq.enabled
                             || self.config.auto_volume.mode != AutoVolumeMode::Off
                         {
-                            ("DSP ACTIVE".to_string(), STATUS_ACTIVE)
+                            ("DSP ACTIVE".to_string(), status_active())
                         } else {
-                            (self.status.output_backend_label.to_uppercase(), TEXT_MUTED)
+                            (self.status.output_backend_label.to_uppercase(), text_muted())
                         }
                     } else {
                         (
                             format!("{} · READY", self.status.output_backend_label.to_uppercase()),
-                            TEXT_MUTED,
+                            text_muted(),
                         )
                     };
 
                     let pill_galley = painter.layout_no_wrap(
                         pill_text,
                         egui::FontId::monospace(9.5),
-                        if is_focused { pill_col } else { TEXT_MUTED },
+                        if is_focused { pill_col } else { text_muted() },
                     );
                     let pill_size = pill_galley.size() + egui::vec2(14.0, 5.0);
                     let pill_rect = egui::Rect::from_center_size(
@@ -1998,7 +2251,7 @@ impl AudioPlayerApp {
                         painter.rect_filled(
                             pill_rect,
                             egui::CornerRadius::same(RADIUS_CONTROL),
-                            BG_WELL,
+                            bg_well(),
                         );
                         painter.galley(
                             egui::pos2(
@@ -2029,7 +2282,7 @@ impl AudioPlayerApp {
         fg.rect_stroke(
             screen,
             egui::CornerRadius::ZERO,
-            egui::Stroke::new(1.0_f32, if is_focused { RULE_STRONG } else { RULE }),
+            egui::Stroke::new(1.0_f32, if is_focused { border_strong() } else { border_subtle() }),
             egui::StrokeKind::Inside,
         );
 
@@ -2089,9 +2342,9 @@ impl AudioPlayerApp {
         egui::TopBottomPanel::top("top_bar")
             .frame(
                 egui::Frame::new()
-                    .fill(BG_PANEL)
+                    .fill(bg_panel())
                     .inner_margin(egui::Margin::symmetric(18, 9))
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE)),
+                    .stroke(egui::Stroke::new(1.0_f32, border_subtle())),
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.x = SPACE_SM;
@@ -2103,19 +2356,98 @@ impl AudioPlayerApp {
                         let (led_rect, _) =
                             ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
                         ui.painter()
-                            .rect_filled(led_rect, egui::CornerRadius::same(2), ACCENT_SIGNAL);
+                            .rect_filled(led_rect, egui::CornerRadius::same(2), accent_signal());
                         ui.label(
                             egui::RichText::new("SONORA")
-                                .size(14.0)
+                                .size(17.0)
                                 .strong()
-                                .color(TEXT_PRIMARY),
+                                .color(text_primary()),
                         );
                         ui.label(
-                            egui::RichText::new("NO. 01")
+                            egui::RichText::new("ATELIER R1")
                                 .size(10.0)
                                 .monospace()
-                                .color(TEXT_MUTED),
+                                .color(text_muted()),
                         );
+
+                        // Compact clickable version / live update status trigger
+                        let upd = self.updater.snapshot();
+                        let (ver_lbl, ver_col, ver_tip, ver_hi) = match &upd {
+                            UpdateState::Checking => (
+                                "CHK…".to_string(),
+                                text_muted(),
+                                "Checking GitHub Releases for updates…".to_string(),
+                                false,
+                            ),
+                            UpdateState::Downloading {
+                                release,
+                                downloaded,
+                                total,
+                            } => {
+                                let pct = total
+                                    .filter(|&t| t > 0)
+                                    .map(|t| ((*downloaded as f64 / t as f64) * 100.0).min(100.0))
+                                    .unwrap_or(0.0);
+                                (
+                                    format!("↓ {:.0}%", pct),
+                                    status_warn(),
+                                    format!("Downloading Sonora v{} — click for details", release.version),
+                                    true,
+                                )
+                            }
+                            UpdateState::ReadyToInstall { release, .. } => (
+                                format!("↑ v{}", release.version),
+                                status_active(),
+                                format!(
+                                    "Sonora v{} is downloaded and ready to install — click to update",
+                                    release.version
+                                ),
+                                true,
+                            ),
+                            UpdateState::Available(release)
+                                if self.config.auto_update.skipped_version.as_deref()
+                                    != Some(release.version.as_str()) =>
+                            {
+                                (
+                                    format!("↑ v{}", release.version),
+                                    accent_signal(),
+                                    format!("Update available: Sonora v{} — click to view", release.version),
+                                    true,
+                                )
+                            }
+                            _ => (
+                                format!("v{}", CURRENT_VERSION),
+                                text_muted(),
+                                format!("Sonora v{} — Click to check for updates", CURRENT_VERSION),
+                                false,
+                            ),
+                        };
+                        let ver_resp = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new(ver_lbl)
+                                    .size(9.5)
+                                    .monospace()
+                                    .strong()
+                                    .color(ver_col),
+                            )
+                            .min_size(egui::vec2(0.0, 20.0))
+                            .fill(if ver_hi {
+                                blend_tint(bg_control(), ver_col, 0.14)
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            })
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                if ver_hi { ver_col } else { border_subtle() },
+                            ))
+                            .corner_radius(egui::CornerRadius::same(4)),
+                        );
+                        if ver_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if ver_resp.on_hover_text(ver_tip).clicked() {
+                            self.show_update_modal = true;
+                        }
                     });
 
                     // Navigation Tabs visually separated from utility controls (P1.6)
@@ -2130,7 +2462,7 @@ impl AudioPlayerApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
 
-                        // Cohesive subtle Lyrics toggle (no competing solid cream fill — P1.1)
+                        // Cohesive subtle Lyrics toggle
                         let lyrics_tip = self
                             .config
                             .hotkeys
@@ -2142,7 +2474,7 @@ impl AudioPlayerApp {
                                 "LYRICS",
                                 self.show_lyrics_panel,
                                 if self.show_lyrics_panel {
-                                    Some(STATUS_ACTIVE)
+                                    Some(status_active())
                                 } else {
                                     None
                                 },
@@ -2151,6 +2483,32 @@ impl AudioPlayerApp {
                             .clicked()
                         {
                             self.show_lyrics_panel = !self.show_lyrics_panel;
+                        }
+
+                        // Atelier R1 Live Theme Mode Pill (AUTO / LIGHT / DARK)
+                        let (theme_lbl, theme_tip) = match self.config.theme_mode {
+                            ThemeMode::System => (
+                                "AUTO",
+                                if atelier_is_dark() {
+                                    "Theme: Auto (Following System Dark)\nClick to switch Auto → Light → Dark"
+                                } else {
+                                    "Theme: Auto (Following System Light)\nClick to switch Auto → Light → Dark"
+                                },
+                            ),
+                            ThemeMode::Light => (
+                                "LIGHT",
+                                "Theme: Atelier Light\nClick to switch Auto → Light → Dark",
+                            ),
+                            ThemeMode::Dark => (
+                                "DARK",
+                                "Theme: Atelier Dark\nClick to switch Auto → Light → Dark",
+                            ),
+                        };
+                        if secondary_button(ui, theme_lbl, None)
+                            .on_hover_text(theme_tip)
+                            .clicked()
+                        {
+                            self.cycle_theme_mode(ctx);
                         }
 
                         // Cohesive Hotkeys toggle
@@ -2163,11 +2521,11 @@ impl AudioPlayerApp {
                             && (!hk_status.registered_actions.is_empty()
                                 || hk_status.active_media_keys > 0);
                         let hk_accent = if hk_has_conflict {
-                            Some(STATUS_DANGER)
+                            Some(status_danger())
                         } else if self.show_hotkeys_modal {
-                            Some(ACCENT_SIGNAL)
+                            Some(accent_signal())
                         } else if hk_global_active {
-                            Some(STATUS_ACTIVE)
+                            Some(status_active())
                         } else {
                             None
                         };
@@ -2273,9 +2631,9 @@ impl AudioPlayerApp {
                                 .size(10.5)
                                 .monospace()
                                 .color(if disconnected {
-                                    STATUS_WARN
+                                    status_warn()
                                 } else {
-                                    TEXT_PRIMARY
+                                    text_primary()
                                 }),
                             )
                             .show_ui(ui, |ui| {
@@ -2294,7 +2652,7 @@ impl AudioPlayerApp {
                                     ui.label(
                                         egui::RichText::new("No audio output devices detected")
                                             .size(11.0)
-                                            .color(STATUS_WARN),
+                                            .color(status_warn()),
                                     );
                                 }
                                 for dev in &devices {
@@ -2326,7 +2684,7 @@ impl AudioPlayerApp {
 
                 if compact {
                     ui.add_space(6.0);
-                    h_hairline(ui, BORDER_SUBTLE);
+                    h_hairline(ui, border_subtle());
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         self.render_nav_tabs(ui);
@@ -2347,7 +2705,7 @@ impl AudioPlayerApp {
         let galley = ui.painter().layout_no_wrap(
             label.to_string(),
             egui::FontId::monospace(10.5),
-            if active { TEXT_PRIMARY } else { TEXT_SECONDARY },
+            if active { text_primary() } else { text_secondary() },
         );
         let dot_w = if dot_accent.is_some() { 10.0 } else { 0.0 };
         let w = 10.0 + 13.0 + 6.0 + galley.size().x + dot_w + 10.0;
@@ -2358,23 +2716,23 @@ impl AudioPlayerApp {
         let hovered = resp.hovered();
         let focused = resp.has_focus();
         let bg = if resp.is_pointer_button_down_on() {
-            BG_WELL
+            bg_well()
         } else if hovered || active {
-            BG_CONTROL_HOVER
+            bg_control_hover()
         } else {
-            BG_CONTROL
+            bg_control()
         };
         let border = if focused {
-            ACCENT_SIGNAL
+            accent_signal()
         } else if active || hovered {
-            BORDER_STRONG
+            border_strong()
         } else {
-            BORDER_SUBTLE
+            border_subtle()
         };
         let fg = if active || hovered {
-            TEXT_PRIMARY
+            text_primary()
         } else {
-            TEXT_SECONDARY
+            text_secondary()
         };
 
         let p = ui.painter();
@@ -2415,31 +2773,24 @@ impl AudioPlayerApp {
 
     fn render_nav_tabs(&mut self, ui: &mut egui::Ui) {
         let tabs = [
-            (CenterTab::NowPlaying, "01 · PLAYING", HotkeyAction::TabNowPlaying),
-            (CenterTab::UpsamplerDsd, "02 · UPSAMPLER & DSD", HotkeyAction::TabUpsampler),
-            (CenterTab::MultiChannel, "03 · MULTI-CHANNEL", HotkeyAction::TabMultiChannel),
-            (CenterTab::Equalizer, "04 · EQUALIZER", HotkeyAction::TabEqualizer),
-            (CenterTab::Plugins, "05 · PLUGINS", HotkeyAction::TabPlugins),
+            (CenterTab::NowPlaying, "Playing", HotkeyAction::TabNowPlaying),
+            (CenterTab::UpsamplerDsd, "Upsampler", HotkeyAction::TabUpsampler),
+            (CenterTab::MultiChannel, "Multi-Channel", HotkeyAction::TabMultiChannel),
+            (CenterTab::Equalizer, "EQ", HotkeyAction::TabEqualizer),
+            (CenterTab::Plugins, "Plugins", HotkeyAction::TabPlugins),
         ];
-        egui::Frame::new()
-            .fill(BG_WELL)
-            .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
-            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
-            .inner_margin(egui::Margin::same(2))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    for (tab, label, action) in tabs {
-                        let tip = self.config.hotkeys.tooltip_with_hotkey(label, action);
-                        if nav_tab_button(ui, label, self.active_tab == tab)
-                            .on_hover_text(tip)
-                            .clicked()
-                        {
-                            self.active_tab = tab;
-                        }
-                    }
-                });
-            });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            for (tab, label, action) in tabs {
+                let tip = self.config.hotkeys.tooltip_with_hotkey(label, action);
+                if nav_tab_button(ui, label, self.active_tab == tab)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    self.active_tab = tab;
+                }
+            }
+        });
     }
 
     fn render_playlist_sidebar(&mut self, ctx: &egui::Context) {
@@ -2452,9 +2803,9 @@ impl AudioPlayerApp {
             .max_width(max_w)
             .frame(
                 egui::Frame::new()
-                    .fill(BG_PANEL)
+                    .fill(bg_panel())
                     .inner_margin(egui::Margin::symmetric(14, 12))
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE)),
+                    .stroke(egui::Stroke::new(1.0_f32, border_subtle())),
             )
             .show(ctx, |ui| {
                 // ── Playlist Management & Track Import Group (P1.1, P1.6, P2.3) ──
@@ -2479,14 +2830,14 @@ impl AudioPlayerApp {
                 let mut do_add_refs = false;
 
                 styled_sub_group(ui)
-                    .fill(BG_CARD)
+                    .fill(bg_card())
                     .inner_margin(egui::Margin::symmetric(10, 9))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
 
                         // Header: PLAYLISTS + [+ New] + [⋯] overflow menu (unified dark controls)
                         ui.horizontal(|ui| {
-                            ui.label(swiss_kicker("PLAYLISTS", TEXT_SECONDARY));
+                            ui.label(swiss_kicker("PLAYLISTS", text_secondary()));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -2497,7 +2848,7 @@ impl AudioPlayerApp {
                                             .size(12.0)
                                             .monospace()
                                             .strong()
-                                            .color(TEXT_SECONDARY),
+                                            .color(text_secondary()),
                                         |ui| {
                                             if ui.button("Rename Playlist…").clicked() {
                                                 self.start_rename_active_playlist();
@@ -2532,7 +2883,7 @@ impl AudioPlayerApp {
                                                 if ui
                                                     .button(
                                                         egui::RichText::new("Clear All Tracks")
-                                                            .color(STATUS_DANGER),
+                                                            .color(status_danger()),
                                                     )
                                                     .clicked()
                                                 {
@@ -2543,7 +2894,7 @@ impl AudioPlayerApp {
                                             if ui
                                                 .button(
                                                     egui::RichText::new("Delete Playlist")
-                                                        .color(STATUS_DANGER),
+                                                        .color(status_danger()),
                                                 )
                                                 .clicked()
                                             {
@@ -2569,40 +2920,96 @@ impl AudioPlayerApp {
 
                         ui.add_space(6.0);
 
-                        // Full-width Playlist Switcher ComboBox (unified BG_CONTROL surface)
-                        let combo_w = ui.available_width();
-                        let max_pl_chars = ((combo_w - 64.0) / 7.2).clamp(10.0, 26.0) as usize;
-                        egui::ComboBox::from_id_salt("active_playlist_switcher")
-                            .width(combo_w)
-                            .truncate()
-                            .selected_text(
-                                egui::RichText::new(format!(
-                                    "{} ({:02})",
-                                    truncate_str(&active_name, max_pl_chars),
-                                    active_count
-                                ))
-                                .size(11.5)
-                                .monospace()
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                            )
-                            .show_ui(ui, |ui| {
+                        // Atelier R1 Visible Playlists Deck (immediately scannable rows with vermilion bar & count badge)
+                        let pl_count = self.library.playlists.len();
+                        egui::ScrollArea::vertical()
+                            .id_salt("visible_playlists_deck")
+                            .max_height(132.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                let max_pl_chars =
+                                    ((ui.available_width() - 62.0) / 7.0).clamp(10.0, 26.0) as usize;
                                 for pl in &self.library.playlists {
                                     let is_active = pl.id == active_id;
                                     let is_playing_pl =
                                         self.playing_playlist_id.as_deref() == Some(pl.id.as_str())
                                             && self.status.state == PlaybackState::Playing;
-                                    let label = format!(
-                                        "{}{} ({:02} · {})",
-                                        if is_playing_pl { "▶ " } else { "" },
-                                        pl.name,
-                                        pl.tracks.len(),
-                                        format_time(pl.total_duration())
+                                    let (row_r, row_resp) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 28.0),
+                                        egui::Sense::click(),
                                     );
-                                    if ui.selectable_label(is_active, label).clicked() {
+                                    let p = ui.painter();
+                                    let bg = if is_active {
+                                        bg_chassis()
+                                    } else if row_resp.hovered() {
+                                        bg_control()
+                                    } else {
+                                        egui::Color32::TRANSPARENT
+                                    };
+                                    let stroke = if is_active {
+                                        egui::Stroke::new(1.0_f32, border_strong())
+                                    } else {
+                                        egui::Stroke::NONE
+                                    };
+                                    p.rect(
+                                        row_r,
+                                        egui::CornerRadius::same(RADIUS_CONTROL),
+                                        bg,
+                                        stroke,
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    if is_active {
+                                        p.rect_filled(
+                                            egui::Rect::from_min_max(
+                                                egui::pos2(row_r.left() + 4.0, row_r.top() + 6.0),
+                                                egui::pos2(row_r.left() + 7.0, row_r.bottom() - 6.0),
+                                            ),
+                                            egui::CornerRadius::same(2),
+                                            accent_signal(),
+                                        );
+                                    }
+                                    let name_str = format!(
+                                        "{}{}",
+                                        if is_playing_pl { "▶ " } else { "" },
+                                        truncate_str(&pl.name, max_pl_chars)
+                                    );
+                                    p.text(
+                                        egui::pos2(row_r.left() + 14.0, row_r.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        name_str,
+                                        egui::FontId::proportional(12.0),
+                                        if is_active {
+                                            text_primary()
+                                        } else {
+                                            text_secondary()
+                                        },
+                                    );
+                                    let badge_txt = format!("{:02}", pl.tracks.len());
+                                    let badge_r = egui::Rect::from_center_size(
+                                        egui::pos2(row_r.right() - 18.0, row_r.center().y),
+                                        egui::vec2(24.0, 17.0),
+                                    );
+                                    p.rect_filled(
+                                        badge_r,
+                                        egui::CornerRadius::same(4),
+                                        if is_active { text_primary() } else { bg_control() },
+                                    );
+                                    p.text(
+                                        badge_r.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        badge_txt,
+                                        egui::FontId::monospace(9.5),
+                                        if is_active { bg_card() } else { text_muted() },
+                                    );
+                                    if row_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if row_resp.clicked() {
                                         switch_to_playlist = Some(pl.id.clone());
                                     }
                                 }
+                                let _ = pl_count;
                             });
 
                         ui.add_space(6.0);
@@ -2623,10 +3030,10 @@ impl AudioPlayerApp {
                                             .size(10.5)
                                             .monospace()
                                             .strong()
-                                            .color(TEXT_PRIMARY),
+                                            .color(text_primary()),
                                     )
-                                    .fill(BG_CONTROL)
-                                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                    .fill(bg_control())
+                                    .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
                                     .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL)),
                                 )
                                 .on_hover_text(files_tip)
@@ -2647,10 +3054,10 @@ impl AudioPlayerApp {
                                             .size(10.5)
                                             .monospace()
                                             .strong()
-                                            .color(TEXT_PRIMARY),
+                                            .color(text_primary()),
                                     )
-                                    .fill(BG_CONTROL)
-                                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                    .fill(bg_control())
+                                    .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
                                     .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL)),
                                 )
                                 .on_hover_text(folder_tip)
@@ -2665,7 +3072,7 @@ impl AudioPlayerApp {
                             let mut commit = false;
                             let mut cancel = false;
                             ui.add_space(SPACE_SM);
-                            h_hairline(ui, BORDER_SUBTLE);
+                            h_hairline(ui, border_subtle());
                             ui.add_space(SPACE_SM);
 
                             let form_title = match &mode {
@@ -2679,7 +3086,7 @@ impl AudioPlayerApp {
                                 PlaylistEditorMode::Create { .. } => "NEW PLAYLIST".to_string(),
                                 PlaylistEditorMode::Rename(_) => "RENAME PLAYLIST".to_string(),
                             };
-                            ui.label(swiss_kicker(&form_title, ACCENT_SIGNAL));
+                            ui.label(swiss_kicker(&form_title, accent_signal()));
                             ui.add_space(SPACE_XS);
 
                             let edit_resp = ui.add(
@@ -2712,7 +3119,7 @@ impl AudioPlayerApp {
                                         copy_current,
                                         egui::RichText::new("Copy tracks from current playlist")
                                             .size(11.0)
-                                            .color(TEXT_SECONDARY),
+                                            .color(text_secondary()),
                                     );
                                 }
                             }
@@ -2724,7 +3131,7 @@ impl AudioPlayerApp {
                                     PlaylistEditorMode::Create { .. } => "CREATE",
                                     PlaylistEditorMode::Rename(_) => "RENAME",
                                 };
-                                if secondary_button(ui, ok_lbl, Some(ACCENT_SIGNAL)).clicked() {
+                                if secondary_button(ui, ok_lbl, Some(accent_signal())).clicked() {
                                     commit = true;
                                 }
                                 if ghost_button(ui, "CANCEL", None).clicked() {
@@ -2874,7 +3281,7 @@ impl AudioPlayerApp {
                         egui::RichText::new(summary_txt)
                             .size(10.0)
                             .monospace()
-                            .color(TEXT_MUTED),
+                            .color(text_muted()),
                     );
                 });
 
@@ -2884,13 +3291,13 @@ impl AudioPlayerApp {
                 let search_id = ui.id().with("playlist_filter_input");
                 let search_has_focus = ctx.memory(|m| m.has_focus(search_id));
                 egui::Frame::new()
-                    .fill(BG_CONTROL)
+                    .fill(bg_control())
                     .stroke(egui::Stroke::new(
                         if search_has_focus { 1.5_f32 } else { 1.0_f32 },
                         if search_has_focus {
-                            ACCENT_SIGNAL
+                            accent_signal()
                         } else {
-                            BORDER_SUBTLE
+                            border_subtle()
                         },
                     ))
                     .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
@@ -2908,9 +3315,9 @@ impl AudioPlayerApp {
                                 icon_r,
                                 UiIcon::Search,
                                 if search_has_focus {
-                                    TEXT_PRIMARY
+                                    text_primary()
                                 } else {
-                                    TEXT_MUTED
+                                    text_muted()
                                 },
                             );
 
@@ -2927,7 +3334,7 @@ impl AudioPlayerApp {
                                     .frame(false)
                                     .hint_text(
                                         egui::RichText::new("Filter tracks, artist, format…")
-                                            .color(TEXT_MUTED),
+                                            .color(text_muted()),
                                     ),
                             );
                             if self.focus_search_requested {
@@ -2953,9 +3360,9 @@ impl AudioPlayerApp {
                                     )
                                 });
                                 let col = if clr_resp.hovered() {
-                                    TEXT_PRIMARY
+                                    text_primary()
                                 } else {
-                                    TEXT_MUTED
+                                    text_muted()
                                 };
                                 paint_ui_icon(ui.painter(), clr_r.shrink(3.5), UiIcon::Close, col);
                                 if clr_resp.hovered() {
@@ -2966,8 +3373,8 @@ impl AudioPlayerApp {
                                 }
                             } else if !search_has_focus {
                                 egui::Frame::new()
-                                    .fill(BG_WELL)
-                                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                    .fill(bg_well())
+                                    .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
                                     .corner_radius(egui::CornerRadius::same(2))
                                     .inner_margin(egui::Margin::symmetric(5, 1))
                                     .show(ui, |ui| {
@@ -2975,7 +3382,7 @@ impl AudioPlayerApp {
                                             egui::RichText::new("/")
                                                 .size(9.5)
                                                 .monospace()
-                                                .color(TEXT_MUTED),
+                                                .color(text_muted()),
                                         );
                                     });
                             }
@@ -2983,15 +3390,15 @@ impl AudioPlayerApp {
                     });
 
                 ui.add_space(SPACE_SM);
-                h_hairline(ui, BORDER_SUBTLE);
+                h_hairline(ui, border_subtle());
                 ui.add_space(6.0);
 
                 if active_tracks.is_empty() {
                     ui.add_space(SPACE_SM);
-                    styled_sub_group(ui).fill(BG_CARD).show(ui, |ui| {
+                    styled_sub_group(ui).fill(bg_card()).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.vertical_centered(|ui| {
-                            ui.label(swiss_kicker("PLAYLIST EMPTY", TEXT_SECONDARY));
+                            ui.label(swiss_kicker("PLAYLIST EMPTY", text_secondary()));
                             ui.add_space(SPACE_SM);
                             ui.add(
                                 egui::Label::new(
@@ -2999,7 +3406,7 @@ impl AudioPlayerApp {
                                         "Add music files, drop a folder here, or right-click tracks from another playlist to add them.",
                                     )
                                     .size(12.0)
-                                    .color(TEXT_MUTED),
+                                    .color(text_muted()),
                                 )
                                 .wrap(),
                             );
@@ -3026,10 +3433,10 @@ impl AudioPlayerApp {
 
                 if filtered_indices.is_empty() {
                     ui.add_space(SPACE_SM);
-                    styled_sub_group(ui).fill(BG_CARD).show(ui, |ui| {
+                    styled_sub_group(ui).fill(bg_card()).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.vertical_centered(|ui| {
-                            ui.label(swiss_kicker("NO MATCHING TRACKS", TEXT_SECONDARY));
+                            ui.label(swiss_kicker("NO MATCHING TRACKS", text_secondary()));
                             ui.add_space(SPACE_SM);
                             if secondary_button(ui, "CLEAR FILTER", None).clicked() {
                                 self.search_query.clear();
@@ -3077,14 +3484,14 @@ impl AudioPlayerApp {
                             let hovered = resp.hovered();
 
                             let row_bg = if is_cur {
-                                BG_CARD
+                                bg_card()
                             } else if hovered {
-                                egui::Color32::from_rgb(20, 20, 25)
+                                bg_control()
                             } else {
                                 egui::Color32::TRANSPARENT
                             };
                             let row_stroke = if is_cur {
-                                egui::Stroke::new(1.0_f32, BORDER_STRONG)
+                                egui::Stroke::new(1.0_f32, border_strong())
                             } else {
                                 egui::Stroke::NONE
                             };
@@ -3104,7 +3511,7 @@ impl AudioPlayerApp {
                                         egui::pos2(row_rect.left() + 3.0, row_rect.bottom() - 5.0),
                                     ),
                                     egui::CornerRadius::same(1),
-                                    ACCENT_SIGNAL,
+                                    accent_signal(),
                                 );
                             }
 
@@ -3112,17 +3519,21 @@ impl AudioPlayerApp {
                                 egui::UiBuilder::new()
                                     .max_rect(row_rect.shrink2(egui::vec2(10.0, 6.0))),
                             );
-                            child.spacing_mut().interact_size.y = 14.0;
-                            child.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = SPACE_SM;
+                            let inner_sz = child.available_size();
+                            child.allocate_ui_with_layout(
+                                inner_sz,
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = SPACE_SM;
+                                    ui.spacing_mut().interact_size.y = 14.0;
                                 let is_playing_row =
                                     is_cur && self.status.state == PlaybackState::Playing;
                                 let num_col = if is_playing_row {
-                                    ACCENT_SIGNAL
+                                    accent_signal()
                                 } else if is_cur {
-                                    TEXT_PRIMARY
+                                    text_primary()
                                 } else {
-                                    TEXT_MUTED
+                                    text_muted()
                                 };
 
                                 if is_playing_row {
@@ -3137,7 +3548,7 @@ impl AudioPlayerApp {
                                             egui::vec2(10.0, 10.0),
                                         ),
                                         UiIcon::Play,
-                                        ACCENT_SIGNAL,
+                                        accent_signal(),
                                     );
                                 } else {
                                     ui.add_sized(
@@ -3159,9 +3570,9 @@ impl AudioPlayerApp {
                                     ))
                                     .size(12.5)
                                     .color(if is_cur {
-                                        TEXT_PRIMARY
+                                        text_primary()
                                     } else {
-                                        egui::Color32::from_rgb(220, 218, 212)
+                                        text_secondary()
                                     });
                                     if is_cur {
                                         title_rt = title_rt.strong();
@@ -3177,14 +3588,14 @@ impl AudioPlayerApp {
                                                     artist_chars,
                                                 ))
                                                 .size(11.0)
-                                                .color(TEXT_SECONDARY),
+                                                .color(text_secondary()),
                                             );
                                         }
                                         // Compact neutral monospace format badge (painted cleanly, never overflows row)
                                         let spec_galley = ui.painter().layout_no_wrap(
                                             entry.spec_code(),
                                             egui::FontId::monospace(9.0),
-                                            TEXT_MUTED,
+                                            text_muted(),
                                         );
                                         let badge_sz = spec_galley.size() + egui::vec2(8.0, 3.0);
                                         let (badge_rect, _) = ui.allocate_exact_size(
@@ -3194,7 +3605,7 @@ impl AudioPlayerApp {
                                         ui.painter().rect_filled(
                                             badge_rect,
                                             egui::CornerRadius::same(2),
-                                            BG_WELL,
+                                            bg_well(),
                                         );
                                         ui.painter().galley(
                                             egui::pos2(
@@ -3203,7 +3614,7 @@ impl AudioPlayerApp {
                                                     - spec_galley.size().y * 0.5,
                                             ),
                                             spec_galley,
-                                            TEXT_MUTED,
+                                            text_muted(),
                                         );
                                     });
                                 });
@@ -3216,7 +3627,7 @@ impl AudioPlayerApp {
                                                 egui::RichText::new(format_time(entry.duration))
                                                     .size(10.5)
                                                     .monospace()
-                                                    .color(TEXT_MUTED),
+                                                    .color(text_muted()),
                                             );
                                         }
                                     },
@@ -3266,7 +3677,7 @@ impl AudioPlayerApp {
                                 if ui
                                     .button(
                                         egui::RichText::new("Remove from Playlist")
-                                            .color(STATUS_DANGER),
+                                            .color(status_danger()),
                                     )
                                     .clicked()
                                 {
@@ -3277,21 +3688,7 @@ impl AudioPlayerApp {
                         }
                     });
 
-                let max_scroll =
-                    (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
-                let top_fade = if scroll_out.state.offset.y > 4.0 { 16.0 } else { 0.0 };
-                let bot_fade = if max_scroll - scroll_out.state.offset.y > 4.0 {
-                    22.0
-                } else {
-                    0.0
-                };
-                paint_vertical_fade_mask(
-                    ui.painter(),
-                    scroll_out.inner_rect,
-                    BG_PANEL,
-                    top_fade,
-                    bot_fade,
-                );
+                apply_scroll_fade_masks_with_bg(ui, &scroll_out, bg_panel(), 18.0, 28.0);
 
                 if let Some(idx) = to_play {
                     self.load_from_playlist(&active_id, idx, true);
@@ -3400,9 +3797,9 @@ impl AudioPlayerApp {
             .max_width(max_w)
             .frame(
                 egui::Frame::new()
-                    .fill(BG_PANEL)
+                    .fill(bg_panel())
                     .inner_margin(egui::Margin::symmetric(16, 12))
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE)),
+                    .stroke(egui::Stroke::new(1.0_f32, border_subtle())),
             )
             .show(ctx, |ui| {
                 let state_snapshot = self.lyrics_state.lock().unwrap().clone();
@@ -3415,14 +3812,14 @@ impl AudioPlayerApp {
                 // ── Slim Collision-Free Single-Row Header (P0.1, P1.7) ──
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(swiss_kicker("LYRICS", TEXT_PRIMARY));
+                    ui.label(swiss_kicker("LYRICS", text_primary()));
 
                     if let Some(doc) = loaded_doc {
                         let clean_src = clean_lyrics_source(doc);
                         let status_col = if doc.is_synced() {
-                            STATUS_ACTIVE
+                            status_active()
                         } else {
-                            TEXT_MUTED
+                            text_muted()
                         };
                         let avail_for_src = (ui.available_width() - 124.0).max(40.0);
                         let max_src_chars = (avail_for_src / 6.2).clamp(8.0, 22.0) as usize;
@@ -3445,9 +3842,9 @@ impl AudioPlayerApp {
                             CONTROL_H_COMPACT,
                             self.show_lyrics_tools || self.editing_lyrics,
                             Some(if self.editing_lyrics {
-                                ACCENT_SIGNAL
+                                accent_signal()
                             } else {
-                                TEXT_PRIMARY
+                                text_primary()
                             }),
                             "Lyrics tools: Upload, Edit, Online Fetch, Save, Font & Sync Offset",
                             "Toggle Lyrics Tools",
@@ -3471,19 +3868,19 @@ impl AudioPlayerApp {
                                     .monospace()
                                     .strong()
                                     .color(if following {
-                                        STATUS_ACTIVE
+                                        status_active()
                                     } else {
-                                        TEXT_SECONDARY
+                                        text_secondary()
                                     }),
                                 )
                                 .min_size(egui::vec2(0.0, CONTROL_H_COMPACT))
-                                .fill(BG_CONTROL)
+                                .fill(bg_control())
                                 .stroke(egui::Stroke::new(
                                     1.0_f32,
                                     if following {
-                                        STATUS_ACTIVE.linear_multiply(0.8)
+                                        status_active().linear_multiply(0.8)
                                     } else {
-                                        BORDER_SUBTLE
+                                        border_subtle()
                                     },
                                 ))
                                 .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL)),
@@ -3513,7 +3910,7 @@ impl AudioPlayerApp {
                 if self.show_lyrics_tools && !self.editing_lyrics {
                     ui.add_space(SPACE_SM);
                     styled_sub_group(ui)
-                        .fill(BG_CARD)
+                        .fill(bg_card())
                         .inner_margin(egui::Margin::symmetric(10, 9))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -3559,7 +3956,7 @@ impl AudioPlayerApp {
                                         .size(10.0)
                                         .monospace()
                                         .strong()
-                                        .color(TEXT_PRIMARY),
+                                        .color(text_primary()),
                                     |ui| {
                                         if ui.button("Save Sidecar (.lrc / .txt)").clicked() {
                                             self.save_sidecar_action();
@@ -3578,13 +3975,13 @@ impl AudioPlayerApp {
                             });
 
                             ui.add_space(SPACE_SM);
-                            h_hairline(ui, BORDER_SUBTLE);
+                            h_hairline(ui, border_subtle());
                             ui.add_space(SPACE_SM);
 
                             // Row 2: Type Scale + Sync Offset
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                                ui.label(swiss_kicker("TYPE", TEXT_MUTED));
+                                ui.label(swiss_kicker("TYPE", text_muted()));
                                 if ghost_button(ui, "A-", None)
                                     .on_hover_text("Decrease lyrics font size")
                                     .clicked()
@@ -3600,7 +3997,7 @@ impl AudioPlayerApp {
                                     ))
                                     .size(10.0)
                                     .monospace()
-                                    .color(TEXT_SECONDARY),
+                                    .color(text_secondary()),
                                 );
                                 if ghost_button(ui, "A+", None)
                                     .on_hover_text("Increase lyrics font size")
@@ -3613,7 +4010,7 @@ impl AudioPlayerApp {
 
                                 if is_synced_doc {
                                     v_hairline(ui, 16.0);
-                                    ui.label(swiss_kicker("SYNC", TEXT_MUTED));
+                                    ui.label(swiss_kicker("SYNC", text_muted()));
                                     if ghost_button(ui, "-0.25", None)
                                         .on_hover_text("Shift lyrics earlier by 250ms")
                                         .clicked()
@@ -3628,7 +4025,7 @@ impl AudioPlayerApp {
                                         ))
                                         .size(10.0)
                                         .monospace()
-                                        .color(TEXT_PRIMARY),
+                                        .color(text_primary()),
                                     );
                                     if ghost_button(ui, "+0.25", None)
                                         .on_hover_text("Shift lyrics later by 250ms")
@@ -3651,7 +4048,7 @@ impl AudioPlayerApp {
                 }
 
                 ui.add_space(SPACE_SM);
-                h_hairline(ui, BORDER_SUBTLE);
+                h_hairline(ui, border_subtle());
                 ui.add_space(6.0);
 
                 if self.editing_lyrics {
@@ -3662,16 +4059,16 @@ impl AudioPlayerApp {
                 match state_snapshot {
                     LyricsState::Empty | LyricsState::NotFound => {
                         ui.add_space(SPACE_SM);
-                        styled_sub_group(ui).fill(BG_CARD).show(ui, |ui| {
+                        styled_sub_group(ui).fill(bg_card()).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(swiss_kicker("NO TRANSCRIPT", TEXT_MUTED));
+                            ui.label(swiss_kicker("NO TRANSCRIPT", text_muted()));
                             ui.add_space(SPACE_SM);
                             let msg = if matches!(state_snapshot, LyricsState::NotFound) {
                                 "No lyrics attached to this track."
                             } else {
                                 "Attach a lyrics file or fetch synced lyrics."
                             };
-                            ui.add(egui::Label::new(editorial_text(msg, 17.0, TEXT_PRIMARY)).wrap());
+                            ui.add(egui::Label::new(editorial_text(msg, 17.0, text_primary())).wrap());
                             ui.add_space(SPACE_SM);
                             ui.add(
                                 egui::Label::new(
@@ -3679,7 +4076,7 @@ impl AudioPlayerApp {
                                         "Supports time-synced .lrc, .srt, .vtt, and plain .txt files. Drop a file anywhere onto Sonora.",
                                     )
                                     .size(11.5)
-                                    .color(TEXT_MUTED),
+                                    .color(text_muted()),
                                 )
                                 .wrap(),
                             );
@@ -3715,7 +4112,7 @@ impl AudioPlayerApp {
                         ui.vertical_centered(|ui| {
                             ui.spinner();
                             ui.add_space(SPACE_MD);
-                            ui.label(swiss_kicker("QUERYING LRCLIB…", TEXT_SECONDARY));
+                            ui.label(swiss_kicker("QUERYING LRCLIB…", text_secondary()));
                         });
                     }
                     LyricsState::Loaded(doc) => {
@@ -3743,28 +4140,28 @@ impl AudioPlayerApp {
                                 p.rect(
                                     btn_r,
                                     egui::CornerRadius::same(RADIUS_CONTROL),
-                                    if hov { BG_CONTROL_HOVER } else { BG_CONTROL },
-                                    egui::Stroke::new(1.0_f32, ACCENT_SIGNAL.linear_multiply(0.85)),
+                                    if hov { bg_control_hover() } else { bg_control() },
+                                    egui::Stroke::new(1.0_f32, accent_signal().linear_multiply(0.85)),
                                     egui::StrokeKind::Inside,
                                 );
                                 let ic_r = egui::Rect::from_center_size(
                                     egui::pos2(btn_r.left() + 18.0, btn_r.center().y),
                                     egui::vec2(12.0, 12.0),
                                 );
-                                paint_ui_icon(p, ic_r, UiIcon::JumpDown, ACCENT_SIGNAL);
+                                paint_ui_icon(p, ic_r, UiIcon::JumpDown, accent_signal());
                                 p.text(
                                     egui::pos2(btn_r.left() + 30.0, btn_r.center().y),
                                     egui::Align2::LEFT_CENTER,
                                     "Jump to current",
                                     egui::FontId::monospace(10.5),
-                                    TEXT_PRIMARY,
+                                    text_primary(),
                                 );
                                 p.text(
                                     egui::pos2(btn_r.right() - 10.0, btn_r.center().y),
                                     egui::Align2::RIGHT_CENTER,
                                     format_time(self.status.position),
                                     egui::FontId::monospace(10.0),
-                                    ACCENT_SIGNAL,
+                                    accent_signal(),
                                 );
                                 if hov {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -3795,15 +4192,15 @@ impl AudioPlayerApp {
 
                         // Active-line spotlight opacities: primary 100%, upcoming ~55%, past ~35% (P0.4)
                         let col_past = egui::Color32::from_rgba_unmultiplied(
-                            TEXT_PRIMARY.r(),
-                            TEXT_PRIMARY.g(),
-                            TEXT_PRIMARY.b(),
+                            text_primary().r(),
+                            text_primary().g(),
+                            text_primary().b(),
                             96,
                         );
                         let col_upcoming = egui::Color32::from_rgba_unmultiplied(
-                            TEXT_PRIMARY.r(),
-                            TEXT_PRIMARY.g(),
-                            TEXT_PRIMARY.b(),
+                            text_primary().r(),
+                            text_primary().g(),
+                            text_primary().b(),
                             148,
                         );
 
@@ -3836,12 +4233,12 @@ impl AudioPlayerApp {
 
                                         let frame = egui::Frame::new()
                                             .fill(if is_active {
-                                                BG_CARD
+                                                bg_card()
                                             } else {
                                                 egui::Color32::TRANSPARENT
                                             })
                                             .stroke(if is_active {
-                                                egui::Stroke::new(1.0_f32, BORDER_SUBTLE)
+                                                egui::Stroke::new(1.0_f32, border_subtle())
                                             } else {
                                                 egui::Stroke::NONE
                                             })
@@ -3862,11 +4259,11 @@ impl AudioPlayerApp {
                                                             .size(10.0)
                                                             .monospace()
                                                             .color(if is_active {
-                                                                ACCENT_SIGNAL
+                                                                accent_signal()
                                                             } else if is_past {
-                                                                TEXT_MUTED.linear_multiply(0.75)
+                                                                text_muted().linear_multiply(0.75)
                                                             } else {
-                                                                TEXT_MUTED
+                                                                text_muted()
                                                             }),
                                                         ),
                                                     );
@@ -3874,7 +4271,7 @@ impl AudioPlayerApp {
                                                         editorial_text(
                                                             text_display,
                                                             base_font + 2.0,
-                                                            TEXT_PRIMARY,
+                                                            text_primary(),
                                                         )
                                                     } else if is_past {
                                                         editorial_text(
@@ -3908,7 +4305,7 @@ impl AudioPlayerApp {
                                                     egui::pos2(r.left() + 3.0, r.bottom() - 4.0),
                                                 ),
                                                 egui::CornerRadius::same(1),
-                                                ACCENT_SIGNAL,
+                                                accent_signal(),
                                             );
                                         }
                                         if resp.hovered() {
@@ -3935,7 +4332,7 @@ impl AudioPlayerApp {
                                                 egui::Label::new(editorial_text(
                                                     line,
                                                     base_font,
-                                                    TEXT_PRIMARY,
+                                                    text_primary(),
                                                 ))
                                                 .wrap(),
                                             );
@@ -3967,25 +4364,7 @@ impl AudioPlayerApp {
                         }
 
                         // Smooth top & bottom fade masks to eliminate hard clipping against transport bar (P0.5)
-                        let max_scroll =
-                            (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
-                        let top_fade = if scroll_out.state.offset.y > 4.0 {
-                            24.0
-                        } else {
-                            0.0
-                        };
-                        let bot_fade = if max_scroll - scroll_out.state.offset.y > 4.0 {
-                            36.0
-                        } else {
-                            0.0
-                        };
-                        paint_vertical_fade_mask(
-                            ui.painter(),
-                            scroll_out.inner_rect,
-                            BG_PANEL,
-                            top_fade,
-                            bot_fade,
-                        );
+                        apply_scroll_fade_masks_with_bg(ui, &scroll_out, bg_panel(), 24.0, 36.0);
 
                         if let Some(t) = seek_to {
                             self.lyrics_force_scroll = true;
@@ -4007,7 +4386,7 @@ impl AudioPlayerApp {
                             "Edit plain or [mm:ss.xx] LRC lyrics. Use STAMP while playing to sync lines.",
                         )
                         .size(11.5)
-                        .color(INK_DIM),
+                        .color(text_secondary()),
                     )
                     .wrap(),
                 );
@@ -4016,7 +4395,7 @@ impl AudioPlayerApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(SPACE_SM, SPACE_SM);
                     let stamp = lyrics::format_lrc_timestamp(self.status.position);
-                    if secondary_button(ui, &format!("⏱ STAMP {}", stamp), Some(SIGNAL)).clicked()
+                    if secondary_button(ui, &format!("⏱ STAMP {}", stamp), Some(accent_signal())).clicked()
                     {
                         if !self.lyrics_editor_buf.is_empty()
                             && !self.lyrics_editor_buf.ends_with('\n')
@@ -4026,7 +4405,7 @@ impl AudioPlayerApp {
                         self.lyrics_editor_buf.push_str(&stamp);
                         self.lyrics_editor_buf.push(' ');
                     }
-                    if secondary_button(ui, "↑ LOAD FILE", Some(BRASS)).clicked() {
+                    if secondary_button(ui, "↑ LOAD FILE", Some(status_warn())).clicked() {
                         if let Some(p) = rfd::FileDialog::new()
                             .add_filter("Lyrics Files", SUPPORTED_LYRICS_EXTENSIONS)
                             .pick_file()
@@ -4072,15 +4451,15 @@ impl AudioPlayerApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(BG_CHASSIS)
+                    .fill(bg_chassis())
                     .inner_margin(egui::Margin::symmetric(20, 10)),
             )
             .show(ctx, |ui| {
                 // Status / Error / Undo-enabled Toast banner
                 if let Some(ref err) = self.status.error_message {
                     egui::Frame::new()
-                        .fill(BG_CARD)
-                        .stroke(egui::Stroke::new(1.0_f32, STATUS_DANGER))
+                        .fill(bg_card())
+                        .stroke(egui::Stroke::new(1.0_f32, status_danger()))
                         .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
                         .inner_margin(egui::Margin::symmetric(12, 8))
                         .show(ui, |ui| {
@@ -4090,7 +4469,7 @@ impl AudioPlayerApp {
                                     egui::RichText::new(err)
                                         .size(11.0)
                                         .monospace()
-                                        .color(STATUS_DANGER),
+                                        .color(status_danger()),
                                 )
                                 .wrap(),
                             );
@@ -4099,14 +4478,14 @@ impl AudioPlayerApp {
                 }
                 if let Some(ref toast) = self.toast {
                     let accent = if toast.is_error {
-                        STATUS_DANGER
+                        status_danger()
                     } else if toast.undo_clear {
-                        STATUS_WARN
+                        status_warn()
                     } else {
-                        ACCENT_SIGNAL
+                        accent_signal()
                     };
                     egui::Frame::new()
-                        .fill(BG_CARD)
+                        .fill(bg_card())
                         .stroke(egui::Stroke::new(1.0_f32, accent))
                         .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
                         .inner_margin(egui::Margin::symmetric(12, 7))
@@ -4120,7 +4499,7 @@ impl AudioPlayerApp {
                                         egui::RichText::new(&toast.text)
                                             .size(10.5)
                                             .monospace()
-                                            .color(TEXT_PRIMARY),
+                                            .color(text_primary()),
                                     )
                                     .wrap(),
                                 );
@@ -4142,7 +4521,7 @@ impl AudioPlayerApp {
                                         }
                                         if toast.undo_clear
                                             && self.cleared_playlist_undo.is_some()
-                                            && secondary_button(ui, "UNDO", Some(ACCENT_SIGNAL))
+                                            && secondary_button(ui, "UNDO", Some(accent_signal()))
                                                 .on_hover_text("Restore cleared playlist tracks")
                                                 .clicked()
                                         {
@@ -4153,6 +4532,137 @@ impl AudioPlayerApp {
                             });
                         });
                     ui.add_space(SPACE_SM);
+                }
+
+                // Non-intrusive Atelier R1 Update Banner when a newer non-skipped release is available/ready
+                let upd_banner_state = self.updater.snapshot();
+                if let Some(rel) = upd_banner_state.release() {
+                    let is_skipped = self.config.auto_update.skipped_version.as_deref()
+                        == Some(rel.version.as_str());
+                    let is_dismissed =
+                        self.update_banner_dismissed_ver.as_deref() == Some(rel.version.as_str());
+                    if !is_skipped && !is_dismissed {
+                        let (accent, headline) = match &upd_banner_state {
+                            UpdateState::ReadyToInstall { release, .. } => (
+                                status_active(),
+                                format!(
+                                    "UPDATE READY · SONORA v{} DOWNLOADED — READY TO INSTALL",
+                                    release.version
+                                ),
+                            ),
+                            UpdateState::Downloading {
+                                release,
+                                downloaded,
+                                total,
+                            } => {
+                                let prog = match total {
+                                    Some(t) if *t > 0 => format!(
+                                        "{} / {} ({:.0}%)",
+                                        format_bytes(*downloaded),
+                                        format_bytes(*t),
+                                        (*downloaded as f64 / *t as f64 * 100.0).min(100.0)
+                                    ),
+                                    _ => format_bytes(*downloaded),
+                                };
+                                (
+                                    status_warn(),
+                                    format!("DOWNLOADING SONORA v{} · {}", release.version, prog),
+                                )
+                            }
+                            _ => (
+                                accent_signal(),
+                                format!("UPDATE AVAILABLE · SONORA v{}", rel.version),
+                            ),
+                        };
+                        egui::Frame::new()
+                            .fill(bg_card())
+                            .stroke(egui::Stroke::new(1.0_f32, accent))
+                            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
+                            .inner_margin(egui::Margin::symmetric(12, 7))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = SPACE_SM;
+                                    ui.label(egui::RichText::new("●").size(8.5).color(accent));
+                                    ui.label(
+                                        egui::RichText::new(headline)
+                                            .size(10.5)
+                                            .monospace()
+                                            .strong()
+                                            .color(text_primary()),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            if icon_button(
+                                                ui,
+                                                UiIcon::Close,
+                                                22.0,
+                                                false,
+                                                None,
+                                                "Dismiss banner for this session",
+                                                "Dismiss update banner",
+                                            )
+                                            .clicked()
+                                            {
+                                                self.update_banner_dismissed_ver =
+                                                    Some(rel.version.clone());
+                                            }
+                                            if ghost_button(ui, "DETAILS", None).clicked() {
+                                                self.show_update_modal = true;
+                                            }
+                                            match &upd_banner_state {
+                                                UpdateState::ReadyToInstall {
+                                                    release,
+                                                    installer_path,
+                                                } => {
+                                                    if secondary_button(
+                                                        ui,
+                                                        "INSTALL & RESTART",
+                                                        Some(status_active()),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        self.install_downloaded_update(
+                                                            ctx,
+                                                            installer_path,
+                                                            &release.version,
+                                                        );
+                                                    }
+                                                }
+                                                UpdateState::Available(release) => {
+                                                    if release.download_url.is_some()
+                                                        && cfg!(target_os = "windows")
+                                                    {
+                                                        if secondary_button(
+                                                            ui,
+                                                            "DOWNLOAD",
+                                                            Some(accent_signal()),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            self.updater
+                                                                .start_download(release.clone());
+                                                        }
+                                                    } else if secondary_button(
+                                                        ui,
+                                                        "OPEN RELEASE",
+                                                        Some(accent_signal()),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        open_url_in_browser(&release.html_url);
+                                                    }
+                                                }
+                                                _ => {}
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                        ui.add_space(SPACE_SM);
+                    }
                 }
 
                 match self.active_tab {
@@ -4183,7 +4693,7 @@ impl AudioPlayerApp {
             );
 
             // Subtle ~6% opacity cover-tinted ambient backdrop wash behind cover plate (P3)
-            let tint = self.album_art_tint.unwrap_or(ACCENT_SIGNAL);
+            let tint = self.album_art_tint.unwrap_or(accent_signal());
             let wash_p = ui.painter();
             for (expand, alpha) in [(34.0_f32, 4u8), (22.0, 5u8), (11.0, 6u8)] {
                 wash_p.rect_filled(
@@ -4197,8 +4707,8 @@ impl AudioPlayerApp {
             wash_p.rect(
                 outer_rect,
                 egui::CornerRadius::same(RADIUS_PANEL),
-                BG_WELL,
-                egui::Stroke::new(1.0_f32, BORDER_STRONG),
+                bg_well(),
+                egui::Stroke::new(1.0_f32, border_strong()),
                 egui::StrokeKind::Inside,
             );
 
@@ -4208,13 +4718,13 @@ impl AudioPlayerApp {
                     .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
                     .paint_at(ui, art_rect);
             } else {
-                wash_p.rect_filled(art_rect, egui::CornerRadius::same(RADIUS_CONTROL), BG_CARD);
+                wash_p.rect_filled(art_rect, egui::CornerRadius::same(RADIUS_CONTROL), bg_card());
                 wash_p.circle_stroke(
                     art_rect.center(),
                     art_size * 0.34,
-                    egui::Stroke::new(1.0_f32, BORDER_STRONG),
+                    egui::Stroke::new(1.0_f32, border_strong()),
                 );
-                wash_p.circle_filled(art_rect.center(), art_size * 0.08, ACCENT_SIGNAL);
+                wash_p.circle_filled(art_rect.center(), art_size * 0.08, accent_signal());
             }
 
             // Crisp 1px inner hairline bezel around cover artwork (P3)
@@ -4234,14 +4744,14 @@ impl AudioPlayerApp {
                     egui::RichText::new(format!("PLATE {:02}", plate_num))
                         .size(10.0)
                         .monospace()
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                 );
                 if demo_spec_for_path(&info.file_path).is_some() {
                     ui.label(
                         egui::RichText::new("· STUDIO REF")
                             .size(10.0)
                             .monospace()
-                            .color(TEXT_SECONDARY),
+                            .color(text_secondary()),
                     );
                 }
             });
@@ -4257,13 +4767,13 @@ impl AudioPlayerApp {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(SPACE_SM, 4.0);
-                    ui.add(egui::Label::new(editorial_text(&info.title, 26.0, TEXT_PRIMARY)).wrap());
+                    ui.add(egui::Label::new(editorial_text(&info.title, 26.0, text_primary())).wrap());
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(SPACE_SM, 2.0);
                     if !info.artist.is_empty() {
                         ui.add(
-                            egui::Label::new(editorial_text(&info.artist, 15.5, TEXT_SECONDARY))
+                            egui::Label::new(editorial_text(&info.artist, 15.5, text_secondary()))
                                 .wrap(),
                         );
                     }
@@ -4273,7 +4783,7 @@ impl AudioPlayerApp {
                                 egui::RichText::new("·")
                                     .size(12.0)
                                     .monospace()
-                                    .color(TEXT_MUTED),
+                                    .color(text_muted()),
                             );
                         }
                         ui.add(
@@ -4281,7 +4791,7 @@ impl AudioPlayerApp {
                                 egui::RichText::new(info.album.to_uppercase())
                                     .size(10.5)
                                     .monospace()
-                                    .color(TEXT_MUTED),
+                                    .color(text_muted()),
                             )
                             .wrap(),
                         );
@@ -4315,11 +4825,17 @@ impl AudioPlayerApp {
             let eq_non_flat = self.config.eq.enabled
                 && (!self.config.eq.preset_name.eq_ignore_ascii_case("Flat")
                     || self.config.eq.preamp_db.abs() > 0.05
-                    || self.config.eq.bands_db.iter().any(|&g| g.abs() > 0.05));
+                    || self.config.eq.bands_db.iter().any(|&g| g.abs() > 0.05)
+                    || self
+                        .config
+                        .eq
+                        .custom_bands
+                        .iter()
+                        .any(|b| b.gain_db.abs() > 0.05));
 
             let mut dsp_segments: Vec<(String, egui::Color32)> = Vec::new();
             if self.status.is_dop {
-                dsp_segments.push(("DoP v1.1".to_string(), STATUS_ACTIVE));
+                dsp_segments.push(("DoP v1.1".to_string(), status_active()));
             } else if self.status.rate_clamped {
                 dsp_segments.push((
                     format!(
@@ -4327,32 +4843,32 @@ impl AudioPlayerApp {
                         format_rate(self.status.desired_sample_rate),
                         format_rate(self.status.output_sample_rate)
                     ),
-                    STATUS_WARN,
+                    status_warn(),
                 ));
             } else if self.status.upsampled {
                 dsp_segments.push((
                     format!("Upsampler {}", format_rate(self.status.output_sample_rate)),
-                    STATUS_ACTIVE,
+                    status_active(),
                 ));
             }
 
             if eq_non_flat {
                 dsp_segments.push((
                     format!("EQ {}", self.config.eq.preset_name),
-                    STATUS_ACTIVE,
+                    status_active(),
                 ));
             }
 
             if self.config.auto_volume.mode != AutoVolumeMode::Off {
                 if self.status.auto_volume.bypassed_for_dop {
-                    dsp_segments.push(("AutoVol Bypass (DoP)".to_string(), TEXT_MUTED));
+                    dsp_segments.push(("AutoVol Bypass (DoP)".to_string(), text_muted()));
                 } else if self.status.auto_volume.analyzing {
-                    dsp_segments.push(("AutoVol Scanning…".to_string(), STATUS_WARN));
+                    dsp_segments.push(("AutoVol Scanning…".to_string(), status_warn()));
                 } else if self.status.auto_volume.active {
                     let av_col = if self.status.auto_volume.peak_limited {
-                        STATUS_WARN
+                        status_warn()
                     } else {
-                        STATUS_ACTIVE
+                        status_active()
                     };
                     dsp_segments.push((
                         format!("AutoVol {:+.1} dB", self.status.auto_volume.applied_gain_db),
@@ -4361,7 +4877,7 @@ impl AudioPlayerApp {
                 } else {
                     dsp_segments.push((
                         format!("AutoVol {}", self.config.auto_volume.mode.short_label()),
-                        STATUS_ACTIVE,
+                        status_active(),
                     ));
                 }
             }
@@ -4372,15 +4888,15 @@ impl AudioPlayerApp {
                         "Matrix {}→{}CH",
                         self.status.source_channels, self.status.output_channels
                     ),
-                    STATUS_ACTIVE,
+                    status_active(),
                 ));
             }
 
             if dsp_segments.is_empty() {
                 if self.status.signal_path.bit_perfect {
-                    dsp_segments.push(("Bit-Perfect Direct".to_string(), STATUS_ACTIVE));
+                    dsp_segments.push(("Bit-Perfect Direct".to_string(), status_active()));
                 } else {
-                    dsp_segments.push(("Direct Bypass".to_string(), TEXT_MUTED));
+                    dsp_segments.push(("Direct Bypass".to_string(), text_muted()));
                 }
             }
 
@@ -4403,13 +4919,13 @@ impl AudioPlayerApp {
 
             // Borderless/recessed monospace telemetry surface (3-row studio patchbay grid — P0.2, P1.4, P1.5)
             egui::Frame::new()
-                .fill(BG_WELL)
+                .fill(bg_well())
                 .stroke(egui::Stroke::new(
                     1.0_f32,
                     if self.status.rate_clamped {
-                        STATUS_WARN.linear_multiply(0.55)
+                        status_warn().linear_multiply(0.55)
                     } else {
-                        BORDER_SUBTLE
+                        border_subtle()
                     },
                 ))
                 .corner_radius(egui::CornerRadius::same(RADIUS_PANEL))
@@ -4431,7 +4947,7 @@ impl AudioPlayerApp {
                                             .size(9.5)
                                             .monospace()
                                             .strong()
-                                            .color(TEXT_MUTED),
+                                            .color(text_muted()),
                                     );
                                 },
                             );
@@ -4444,7 +4960,7 @@ impl AudioPlayerApp {
                                         egui::RichText::new(&in_summary)
                                             .size(10.5)
                                             .monospace()
-                                            .color(TEXT_PRIMARY),
+                                            .color(text_primary()),
                                     )
                                     .wrap(),
                                 );
@@ -4463,7 +4979,7 @@ impl AudioPlayerApp {
                                             .size(9.5)
                                             .monospace()
                                             .strong()
-                                            .color(TEXT_MUTED),
+                                            .color(text_muted()),
                                     );
                                 },
                             );
@@ -4478,7 +4994,7 @@ impl AudioPlayerApp {
                                                 egui::RichText::new("·")
                                                     .size(10.0)
                                                     .monospace()
-                                                    .color(TEXT_MUTED),
+                                                    .color(text_muted()),
                                             );
                                         }
                                         ui.label(
@@ -4505,7 +5021,7 @@ impl AudioPlayerApp {
                                             .size(9.5)
                                             .monospace()
                                             .strong()
-                                            .color(TEXT_MUTED),
+                                            .color(text_muted()),
                                     );
                                 },
                             );
@@ -4519,9 +5035,9 @@ impl AudioPlayerApp {
                                             .size(10.5)
                                             .monospace()
                                             .color(if self.status.rate_clamped {
-                                                STATUS_WARN
+                                                status_warn()
                                             } else {
-                                                TEXT_PRIMARY
+                                                text_primary()
                                             }),
                                     )
                                     .wrap(),
@@ -4551,7 +5067,7 @@ impl AudioPlayerApp {
                             "CLAMPED · {}",
                             format_rate(self.status.output_sample_rate).to_uppercase()
                         ),
-                        Some(STATUS_WARN),
+                        Some(status_warn()),
                         format!(
                             "Upsampler target {} exceeds DAC maximum; clamped to {}. Click to configure.",
                             format_rate(self.status.desired_sample_rate),
@@ -4569,7 +5085,7 @@ impl AudioPlayerApp {
                             })
                             .to_uppercase()
                         ),
-                        Some(STATUS_ACTIVE),
+                        Some(status_active()),
                         format!(
                             "Upsampler active ({}). Click to configure.",
                             self.config.upsample_mode.label()
@@ -4587,7 +5103,7 @@ impl AudioPlayerApp {
                 let (eq_lbl, eq_dot) = if eq_non_flat {
                     (
                         format!("EQ · {}", self.config.eq.preset_name.to_uppercase()),
-                        Some(STATUS_ACTIVE),
+                        Some(status_active()),
                     )
                 } else {
                     ("EQ · FLAT".to_string(), None)
@@ -4609,13 +5125,13 @@ impl AudioPlayerApp {
                         } else if self.status.auto_volume.analyzing {
                             (
                                 format!("AUTO VOL · {}", av_mode.short_label()),
-                                Some(STATUS_WARN),
+                                Some(status_warn()),
                             )
                         } else if self.status.auto_volume.active {
                             let dot = if self.status.auto_volume.peak_limited {
-                                STATUS_WARN
+                                status_warn()
                             } else {
-                                STATUS_ACTIVE
+                                status_active()
                             };
                             (
                                 format!(
@@ -4627,7 +5143,7 @@ impl AudioPlayerApp {
                         } else {
                             (
                                 format!("AUTO VOL · {}", av_mode.short_label()),
-                                Some(STATUS_ACTIVE),
+                                Some(status_active()),
                             )
                         }
                     }
@@ -4649,7 +5165,7 @@ impl AudioPlayerApp {
                     if dsp_quick_button(
                         ui,
                         &mc_lbl,
-                        if mc_active { Some(STATUS_ACTIVE) } else { None },
+                        if mc_active { Some(status_active()) } else { None },
                     )
                     .on_hover_text("Configure Multi-Channel Downmix & Channel Solo/Mute")
                     .clicked()
@@ -4667,7 +5183,7 @@ impl AudioPlayerApp {
                         "Active DSP Plugins: {}. Click to open Plugin Rack.",
                         active_dsp_plugins.join(", ")
                     );
-                    if dsp_quick_button(ui, &plg_lbl, Some(STATUS_ACTIVE))
+                    if dsp_quick_button(ui, &plg_lbl, Some(status_active()))
                         .on_hover_text(plg_tip)
                         .clicked()
                     {
@@ -4702,9 +5218,9 @@ impl AudioPlayerApp {
 
                     ui.add_space(SPACE_MD);
 
-                    // 01 / Calibrated Real-Time 48-Band FFT Spectrum Analyzer (P2.4)
-                    swiss_module(ui, "01", "REAL-TIME SPECTRUM ANALYZER · 2048-PT FFT", |ui| {
-                        self.paint_spectrum_analyzer(ui, 124.0);
+                    // 01 / Atelier R1 Real-Time Spectrum Analyzer (Ink Curve)
+                    swiss_module(ui, "01", "SPECTRUM ANALYZER · 2048-PT FFT", |ui| {
+                        self.paint_spectrum_analyzer(ui, 152.0);
                     });
 
                     ui.add_space(SPACE_MD);
@@ -4733,9 +5249,9 @@ impl AudioPlayerApp {
                                 ui.spacing_mut().item_spacing.y = 6.0;
                                 for stage in &self.status.signal_path.stages {
                                     let dot_col = if stage.lossless {
-                                        STATUS_ACTIVE
+                                        status_active()
                                     } else {
-                                        STATUS_WARN
+                                        status_warn()
                                     };
                                     ui.horizontal_top(|ui| {
                                         ui.spacing_mut().item_spacing.x = SPACE_SM;
@@ -4759,7 +5275,7 @@ impl AudioPlayerApp {
                                                         .size(10.5)
                                                         .strong()
                                                         .monospace()
-                                                        .color(TEXT_PRIMARY),
+                                                        .color(text_primary()),
                                                 );
                                             },
                                         );
@@ -4772,7 +5288,7 @@ impl AudioPlayerApp {
                                                     egui::RichText::new(&stage.detail)
                                                         .size(11.0)
                                                         .monospace()
-                                                        .color(TEXT_SECONDARY),
+                                                        .color(text_secondary()),
                                                 )
                                                 .wrap(),
                                             );
@@ -4790,7 +5306,7 @@ impl AudioPlayerApp {
                             egui::Label::new(editorial_text(
                                 "Open local audio files or restore the studio reference catalog.",
                                 22.0,
-                                TEXT_PRIMARY,
+                                text_primary(),
                             ))
                             .wrap(),
                         );
@@ -4804,7 +5320,7 @@ impl AudioPlayerApp {
                                 })
                                 .size(10.5)
                                 .monospace()
-                                .color(STATUS_ACTIVE),
+                                .color(status_active()),
                             )
                             .wrap(),
                         );
@@ -4848,62 +5364,333 @@ impl AudioPlayerApp {
                 let mut auto_vol_changed = false;
                 let mut force_rescan = false;
 
-                swiss_module(
-                    ui,
-                    "01",
-                    "HI-RES SINC UPSAMPLER · 64-BIT FLOATING-POINT INTERNAL",
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(
-                                    "Select oversampling ratio or fixed target rate. Changes engage seamlessly at the current playhead.",
-                                )
-                                .size(12.5)
-                                .color(INK_DIM),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(SPACE_MD);
+                // ── 01 / Quick Audio Profiles (Beginner-Friendly 1-Click Presets) ──
+                swiss_module(ui, "01", "QUICK AUDIO PROFILE · PICK ONE TO START", |ui| {
+                    let is_bitperfect = self.config.upsample_mode == UpsampleMode::Bypass
+                        && self.config.auto_volume.mode == AutoVolumeMode::Off;
+                    let is_smooth = self.config.upsample_mode == UpsampleMode::Factor2x
+                        && self.config.auto_volume.mode == AutoVolumeMode::Song;
+                    let is_studio = self.config.upsample_mode == UpsampleMode::Fixed(384_000)
+                        && self.config.resampler_quality == ResamplerQuality::Reference;
 
-                        settings_row(ui, DSP_LBL_W, "MODE", |ui| {
-                            flow_row(
+                    let profiles = [
+                        (
+                            "Bit-Perfect",
+                            "PURIST",
+                            "Original studio file straight to your DAC with zero resampling.",
+                            is_bitperfect,
+                            0u8,
+                        ),
+                        (
+                            "Hi-Res Smooth",
+                            "RECOMMENDED",
+                            "Gentle 2× upsampling + song loudness leveling for daily listening.",
+                            is_smooth,
+                            1u8,
+                        ),
+                        (
+                            "Studio Max",
+                            "384 KHZ",
+                            "Reference 384 kHz filter, 352.8 kHz DXD for DSD, and song leveling.",
+                            is_studio,
+                            2u8,
+                        ),
+                    ];
+                    let mut chosen_profile: Option<u8> = None;
+                    let draw_profile_card =
+                        |ui: &mut egui::Ui,
+                         title: &str,
+                         tag: &str,
+                         desc: &str,
+                         active: bool,
+                         pid: u8,
+                         chosen: &mut Option<u8>| {
+                            let frame = egui::Frame::new()
+                                .fill(if active {
+                                    blend_tint(bg_card(), accent_signal(), 0.08)
+                                } else {
+                                    bg_chassis()
+                                })
+                                .corner_radius(egui::CornerRadius::same(RADIUS_PANEL))
+                                .stroke(egui::Stroke::new(
+                                    if active { 1.5_f32 } else { 1.0_f32 },
+                                    if active { accent_signal() } else { border_subtle() },
+                                ))
+                                .inner_margin(egui::Margin::symmetric(12, 10));
+                            let resp = frame
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.set_min_height(78.0);
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(title)
+                                                    .size(13.0)
+                                                    .strong()
+                                                    .color(text_primary()),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    stamp_tag(
+                                                        ui,
+                                                        tag,
+                                                        if active {
+                                                            accent_signal()
+                                                        } else {
+                                                            text_muted()
+                                                        },
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(desc)
+                                                    .size(11.0)
+                                                    .color(text_secondary()),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                })
+                                .response
+                                .interact(egui::Sense::click());
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.clicked() {
+                                *chosen = Some(pid);
+                            }
+                        };
+
+                    if ui.available_width() >= 510.0 {
+                        ui.columns(3, |cols| {
+                            for (col_idx, (title, tag, desc, active, pid)) in
+                                profiles.into_iter().enumerate()
+                            {
+                                draw_profile_card(
+                                    &mut cols[col_idx],
+                                    title,
+                                    tag,
+                                    desc,
+                                    active,
+                                    pid,
+                                    &mut chosen_profile,
+                                );
+                            }
+                        });
+                    } else {
+                        for (title, tag, desc, active, pid) in profiles {
+                            draw_profile_card(
                                 ui,
-                                CONTROL_H_COMPACT,
-                                egui::vec2(SPACE_SM, SPACE_SM),
-                                |ui| {
-                                    let modes = [
-                                        (UpsampleMode::Bypass, "BYPASS (BIT-PERFECT)"),
-                                        (UpsampleMode::Factor2x, "2× INTEGER"),
-                                        (UpsampleMode::Factor4x, "4× INTEGER"),
-                                        (UpsampleMode::Factor8x, "8× INTEGER"),
-                                    ];
-                                    for (m, lbl) in modes {
-                                        if toggle_chip(
-                                            ui,
-                                            lbl,
-                                            self.config.upsample_mode == m,
-                                            SIGNAL,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.config.upsample_mode = m;
-                                            changed = true;
-                                        }
-                                    }
-                                    let is_fixed = matches!(
-                                        self.config.upsample_mode,
-                                        UpsampleMode::Fixed(_)
-                                    );
-                                    if toggle_chip(ui, "FIXED RATE", is_fixed, BRASS).clicked()
-                                        && !is_fixed
+                                title,
+                                tag,
+                                desc,
+                                active,
+                                pid,
+                                &mut chosen_profile,
+                            );
+                            ui.add_space(SPACE_SM);
+                        }
+                    }
+
+                    if let Some(pid) = chosen_profile {
+                        match pid {
+                            0 => {
+                                self.config.upsample_mode = UpsampleMode::Bypass;
+                                self.config.auto_volume.mode = AutoVolumeMode::Off;
+                            }
+                            1 => {
+                                self.config.upsample_mode = UpsampleMode::Factor2x;
+                                self.config.resampler_quality = ResamplerQuality::Audiophile;
+                                self.config.dsd.output_mode = DsdOutputMode::Pcm176k;
+                                self.config.auto_volume.mode = AutoVolumeMode::Song;
+                            }
+                            _ => {
+                                self.config.upsample_mode = UpsampleMode::Fixed(384_000);
+                                self.config.resampler_quality = ResamplerQuality::Reference;
+                                self.config.dsd.output_mode = DsdOutputMode::Pcm352k;
+                                self.config.auto_volume.mode = AutoVolumeMode::Song;
+                            }
+                        }
+                        changed = true;
+                        auto_vol_changed = true;
+                    }
+                });
+
+                ui.add_space(SPACE_MD);
+
+                // ── 02 / Plain-English Everyday Controls (Upsampling, Volume Leveling, DSD) ──
+                swiss_module(ui, "02", "UPSAMPLING, AUTO-LEVEL VOLUME & DSD", |ui| {
+                    settings_row(ui, DSP_LBL_W, "UPSAMPLING", |ui| {
+                        flow_row(ui, CONTROL_H_COMPACT, egui::vec2(SPACE_SM, SPACE_SM), |ui| {
+                            if toggle_chip(
+                                ui,
+                                "Off (Original)",
+                                self.config.upsample_mode == UpsampleMode::Bypass,
+                                accent_signal(),
+                            )
+                            .clicked()
+                            {
+                                self.config.upsample_mode = UpsampleMode::Bypass;
+                                changed = true;
+                            }
+                            if toggle_chip(
+                                ui,
+                                "Smart 2×",
+                                self.config.upsample_mode == UpsampleMode::Factor2x,
+                                accent_signal(),
+                            )
+                            .clicked()
+                            {
+                                self.config.upsample_mode = UpsampleMode::Factor2x;
+                                changed = true;
+                            }
+                            if toggle_chip(
+                                ui,
+                                "Studio 384 kHz",
+                                self.config.upsample_mode == UpsampleMode::Fixed(384_000),
+                                accent_signal(),
+                            )
+                            .clicked()
+                            {
+                                self.config.upsample_mode = UpsampleMode::Fixed(384_000);
+                                changed = true;
+                            }
+                            let is_custom = !matches!(
+                                self.config.upsample_mode,
+                                UpsampleMode::Bypass
+                                    | UpsampleMode::Factor2x
+                                    | UpsampleMode::Fixed(384_000)
+                            );
+                            if toggle_chip(ui, "Custom Rate…", is_custom, status_warn()).clicked() {
+                                self.upsampler_adv_open = true;
+                            }
+                        });
+                    });
+
+                    ui.add_space(SPACE_SM);
+
+                    settings_row(ui, DSP_LBL_W, "AUTO-LEVEL", |ui| {
+                        flow_row(ui, CONTROL_H_COMPACT, egui::vec2(SPACE_SM, SPACE_SM), |ui| {
+                            for (mode, lbl, accent) in [
+                                (AutoVolumeMode::Off, "Off", text_primary()),
+                                (AutoVolumeMode::Song, "Match Songs", status_active()),
+                                (AutoVolumeMode::Album, "Keep Album Feel", status_warn()),
+                            ] {
+                                if toggle_chip(
+                                    ui,
+                                    lbl,
+                                    self.config.auto_volume.mode == mode,
+                                    accent,
+                                )
+                                .clicked()
+                                {
+                                    self.config.auto_volume.mode = mode;
+                                    changed = true;
+                                    auto_vol_changed = true;
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        let help = match self.config.auto_volume.mode {
+                            AutoVolumeMode::Off => {
+                                "Plays every track at its raw mastered loudness."
+                            }
+                            AutoVolumeMode::Song => {
+                                "Automatically evens out quiet and loud songs (ITU-R BS.1770-4)."
+                            }
+                            AutoVolumeMode::Album => {
+                                "Levels albums while preserving soft/loud track contrasts."
+                            }
+                        };
+                        ui.label(egui::RichText::new(help).size(11.0).color(text_muted()));
+                    });
+
+                    ui.add_space(SPACE_SM);
+
+                    settings_row(ui, DSP_LBL_W, "DSD PLAYBACK", |ui| {
+                        flow_row(ui, CONTROL_H_COMPACT, egui::vec2(SPACE_SM, SPACE_SM), |ui| {
+                            let is_pcm = self.config.dsd.output_mode != DsdOutputMode::DoP;
+                            if toggle_chip(
+                                ui,
+                                "Hi-Res PCM (Recommended)",
+                                is_pcm,
+                                status_active(),
+                            )
+                            .clicked()
+                                && !is_pcm
+                            {
+                                self.config.dsd.output_mode = DsdOutputMode::Pcm176k;
+                                changed = true;
+                                auto_vol_changed = true;
+                            }
+                            if toggle_chip(
+                                ui,
+                                "Direct DSD (DoP v1.1 DAC)",
+                                !is_pcm,
+                                status_warn(),
+                            )
+                            .clicked()
+                                && is_pcm
+                            {
+                                self.config.dsd.output_mode = DsdOutputMode::DoP;
+                                changed = true;
+                                auto_vol_changed = true;
+                            }
+                        });
+                    });
+                });
+
+                ui.add_space(SPACE_MD);
+
+                // ── Collapsible Advanced Audio Engine Drawer (All Pro Controls Preserved) ──
+                let adv_lbl = if self.upsampler_adv_open {
+                    "▾ HIDE ADVANCED AUDIO ENGINE (RATES, FILTER TAPS, DSD LPF, HEADROOM & LUFS)"
+                } else {
+                    "▸ SHOW ADVANCED AUDIO ENGINE (RATES, FILTER TAPS, DSD LPF, HEADROOM & LUFS)"
+                };
+                if secondary_button(ui, adv_lbl, None).clicked() {
+                    self.upsampler_adv_open = !self.upsampler_adv_open;
+                }
+
+                if self.upsampler_adv_open {
+                    ui.add_space(SPACE_MD);
+
+                    swiss_module(ui, "03", "ADVANCED RESAMPLER, DSD & LOUDNESS TUNING", |ui| {
+                        settings_row(ui, DSP_LBL_W, "RATIO / MODE", |ui| {
+                            flow_row(ui, CONTROL_H_COMPACT, egui::vec2(SPACE_SM, SPACE_SM), |ui| {
+                                for (m, lbl) in [
+                                    (UpsampleMode::Bypass, "BYPASS"),
+                                    (UpsampleMode::Factor2x, "2×"),
+                                    (UpsampleMode::Factor4x, "4×"),
+                                    (UpsampleMode::Factor8x, "8×"),
+                                ] {
+                                    if toggle_chip(
+                                        ui,
+                                        lbl,
+                                        self.config.upsample_mode == m,
+                                        accent_signal(),
+                                    )
+                                    .clicked()
                                     {
-                                        self.config.upsample_mode = UpsampleMode::Fixed(192_000);
+                                        self.config.upsample_mode = m;
                                         changed = true;
                                     }
-                                },
-                            );
+                                }
+                                let is_fixed =
+                                    matches!(self.config.upsample_mode, UpsampleMode::Fixed(_));
+                                if toggle_chip(ui, "FIXED RATE", is_fixed, status_warn()).clicked()
+                                    && !is_fixed
+                                {
+                                    self.config.upsample_mode = UpsampleMode::Fixed(192_000);
+                                    changed = true;
+                                }
+                            });
                         });
-                        ui.add_space(SPACE_MD);
+                        ui.add_space(SPACE_SM);
 
                         if let UpsampleMode::Fixed(cur_rate) = self.config.upsample_mode {
                             settings_row(ui, DSP_LBL_W, "TARGET RATE", |ui| {
@@ -4913,7 +5700,7 @@ impl AudioPlayerApp {
                                     egui::vec2(SPACE_SM, SPACE_SM),
                                     |ui| {
                                         for &(rate, lbl) in &STANDARD_SAMPLE_RATES {
-                                            if toggle_chip(ui, lbl, cur_rate == rate, BRASS)
+                                            if toggle_chip(ui, lbl, cur_rate == rate, status_warn())
                                                 .clicked()
                                             {
                                                 self.config.upsample_mode =
@@ -4924,145 +5711,107 @@ impl AudioPlayerApp {
                                     },
                                 );
                             });
-                            ui.add_space(SPACE_MD);
+                            ui.add_space(SPACE_SM);
                         }
 
-                        settings_row(ui, DSP_LBL_W, "FILTER QUALITY", |ui| {
-                            egui::ComboBox::from_id_salt("resampler_quality")
-                                .width(ui.available_width().min(250.0))
-                                .selected_text(self.config.resampler_quality.label())
-                                .show_ui(ui, |ui| {
-                                    for q in [
-                                        ResamplerQuality::Fast,
-                                        ResamplerQuality::High,
-                                        ResamplerQuality::Audiophile,
-                                        ResamplerQuality::Reference,
-                                    ] {
-                                        if ui
-                                            .selectable_value(
-                                                &mut self.config.resampler_quality,
-                                                q,
-                                                q.label(),
-                                            )
-                                            .changed()
-                                        {
-                                            changed = true;
+                        settings_row(ui, DSP_LBL_W, "FILTER & ROLL-OFF", |ui| {
+                            flow_row(ui, CONTROL_H_COMPACT, egui::vec2(SPACE_SM, SPACE_SM), |ui| {
+                                egui::ComboBox::from_id_salt("resampler_quality")
+                                    .width(210.0)
+                                    .selected_text(self.config.resampler_quality.label())
+                                    .show_ui(ui, |ui| {
+                                        for q in [
+                                            ResamplerQuality::Fast,
+                                            ResamplerQuality::High,
+                                            ResamplerQuality::Audiophile,
+                                            ResamplerQuality::Reference,
+                                        ] {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.config.resampler_quality,
+                                                    q,
+                                                    q.label(),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
                                         }
-                                    }
-                                });
-                        });
-                        ui.add_space(SPACE_MD);
-
-                        settings_row(ui, DSP_LBL_W, "ROLL-OFF", |ui| {
-                            egui::ComboBox::from_id_salt("filter_rolloff")
-                                .width(ui.available_width().min(250.0))
-                                .selected_text(self.config.filter_rolloff.label())
-                                .show_ui(ui, |ui| {
-                                    for r in [
-                                        FilterRolloff::Sharp,
-                                        FilterRolloff::Balanced,
-                                        FilterRolloff::Gentle,
-                                    ] {
-                                        if ui
-                                            .selectable_value(
-                                                &mut self.config.filter_rolloff,
-                                                r,
-                                                r.label(),
-                                            )
-                                            .changed()
-                                        {
-                                            changed = true;
+                                    });
+                                egui::ComboBox::from_id_salt("filter_rolloff")
+                                    .width(190.0)
+                                    .selected_text(self.config.filter_rolloff.label())
+                                    .show_ui(ui, |ui| {
+                                        for r in [
+                                            FilterRolloff::Sharp,
+                                            FilterRolloff::Balanced,
+                                            FilterRolloff::Gentle,
+                                        ] {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.config.filter_rolloff,
+                                                    r,
+                                                    r.label(),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
                                         }
-                                    }
-                                });
+                                    });
+                            });
                         });
-                        ui.add_space(SPACE_MD);
+                        ui.add_space(SPACE_SM);
 
                         settings_row(ui, DSP_LBL_W, "HEADROOM", |ui| {
-                            flow_row(
-                                ui,
-                                CONTROL_H_COMPACT,
-                                egui::vec2(SPACE_MD, SPACE_SM),
-                                |ui| {
-                                    if ui
-                                        .add(
-                                            egui::Slider::new(
-                                                &mut self.config.headroom_db,
-                                                -6.0..=0.0,
-                                            )
+                            flow_row(ui, CONTROL_H_COMPACT, egui::vec2(SPACE_MD, SPACE_SM), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut self.config.headroom_db, -6.0..=0.0)
                                             .suffix(" dB")
                                             .fixed_decimals(1),
-                                        )
-                                        .changed()
-                                    {
-                                        changed = true;
-                                    }
-                                    if ui
-                                        .checkbox(
-                                            &mut self.config.soft_clip,
-                                            "Soft-Clip Peak Limiter",
-                                        )
-                                        .changed()
-                                    {
-                                        changed = true;
-                                    }
-                                },
-                            );
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                                if ui
+                                    .checkbox(&mut self.config.soft_clip, "Soft-Clip Peak Limiter")
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            });
                         });
-                    },
-                );
+                        ui.add_space(SPACE_SM);
 
-                ui.add_space(SPACE_LG);
-
-                swiss_module(
-                    ui,
-                    "02",
-                    "NATIVE DSD ENGINE · DSF / DFF · DSD64 – DSD512",
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(
-                                    "Byte-LUT linear-phase Blackman-Harris FIR decimator or bit-exact DoP v1.1 output.",
-                                )
-                                .size(12.5)
-                                .color(INK_DIM),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(SPACE_MD);
-
-                        settings_row(ui, DSP_LBL_W, "OUTPUT MODE", |ui| {
-                            flow_row(
-                                ui,
-                                CONTROL_H_COMPACT,
-                                egui::vec2(SPACE_SM, SPACE_SM),
-                                |ui| {
-                                    for mode in [
-                                        DsdOutputMode::Pcm88k,
-                                        DsdOutputMode::Pcm176k,
-                                        DsdOutputMode::Pcm352k,
-                                        DsdOutputMode::DoP,
-                                    ] {
-                                        if toggle_chip(
-                                            ui,
-                                            mode.label(),
-                                            self.config.dsd.output_mode == mode,
-                                            BRASS,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.config.dsd.output_mode = mode;
-                                            changed = true;
-                                            auto_vol_changed = true;
-                                        }
+                        settings_row(ui, DSP_LBL_W, "DSD OUTPUT", |ui| {
+                            flow_row(ui, CONTROL_H_COMPACT, egui::vec2(SPACE_SM, SPACE_SM), |ui| {
+                                for mode in [
+                                    DsdOutputMode::Pcm88k,
+                                    DsdOutputMode::Pcm176k,
+                                    DsdOutputMode::Pcm352k,
+                                    DsdOutputMode::DoP,
+                                ] {
+                                    if toggle_chip(
+                                        ui,
+                                        mode.label(),
+                                        self.config.dsd.output_mode == mode,
+                                        status_warn(),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.config.dsd.output_mode = mode;
+                                        changed = true;
+                                        auto_vol_changed = true;
                                     }
-                                },
-                            );
+                                }
+                            });
                         });
 
                         if self.config.dsd.output_mode != DsdOutputMode::DoP {
-                            ui.add_space(SPACE_MD);
-                            settings_row(ui, DSP_LBL_W, "ULTRASONIC LPF", |ui| {
+                            ui.add_space(SPACE_SM);
+                            settings_row(ui, DSP_LBL_W, "DSD LPF & GAIN", |ui| {
                                 flow_row(
                                     ui,
                                     CONTROL_H_COMPACT,
@@ -5074,7 +5823,7 @@ impl AudioPlayerApp {
                                                 ui,
                                                 &lbl,
                                                 self.config.dsd.cutoff_hz == hz,
-                                                SIGNAL,
+                                                accent_signal(),
                                             )
                                             .clicked()
                                             {
@@ -5082,123 +5831,24 @@ impl AudioPlayerApp {
                                                 changed = true;
                                             }
                                         }
+                                        if ui
+                                            .checkbox(
+                                                &mut self.config.dsd.gain_boost_6db,
+                                                "+6 dB SACD Gain",
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                            auto_vol_changed = true;
+                                        }
                                     },
                                 );
                             });
-
-                            ui.add_space(SPACE_MD);
-                            settings_row(ui, DSP_LBL_W, "SACD GAIN", |ui| {
-                                if ui
-                                    .checkbox(
-                                        &mut self.config.dsd.gain_boost_6db,
-                                        "+6 dB SACD Gain Compensation (matches PCM 0 dBFS reference level)",
-                                    )
-                                    .changed()
-                                {
-                                    changed = true;
-                                    auto_vol_changed = true;
-                                }
-                            });
                         }
 
-                        if self.config.dsd.output_mode == DsdOutputMode::DoP {
-                            ui.add_space(SPACE_MD);
-                            styled_sub_group(ui)
-                                .stroke(egui::Stroke::new(1.0_f32, BRASS))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(
-                                                "DoP v1.1 packs raw 1-bit DSD frames with 0x05/0xFA markers into bit-exact 24-bit PCM (176.4 kHz for DSD64, 352.8 kHz for DSD128). Volume, EQ, Auto Volume, and upsampling are automatically bypassed.",
-                                            )
-                                            .size(11.5)
-                                            .color(BRASS),
-                                        )
-                                        .wrap(),
-                                    );
-                                });
-                        }
-                    },
-                );
-
-                ui.add_space(SPACE_LG);
-
-                swiss_module(
-                    ui,
-                    "03",
-                    "AUTO ADJUST PLAYBACK VOLUME · AUDIOGATE LOUDNESS ENGINE",
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(
-                                    "Non-destructive real-time loudness normalization across PCM and DSD tracks (ITU-R BS.1770-4 / EBU R128 + ReplayGain tags). Song mode levels every track individually; Album mode preserves relative dynamics across an album.",
-                                )
-                                .size(12.5)
-                                .color(INK_DIM),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(SPACE_MD);
-
-                        settings_row(ui, DSP_LBL_W, "MODE", |ui| {
-                            flow_row(
-                                ui,
-                                CONTROL_H_COMPACT,
-                                egui::vec2(SPACE_SM, SPACE_SM),
-                                |ui| {
-                                    for (mode, lbl, accent) in [
-                                        (AutoVolumeMode::Off, "OFF", INK),
-                                        (AutoVolumeMode::Song, "SONG (PER TRACK)", MINT),
-                                        (
-                                            AutoVolumeMode::Album,
-                                            "ALBUM (PRESERVE DYNAMICS)",
-                                            BRASS,
-                                        ),
-                                    ] {
-                                        if toggle_chip(
-                                            ui,
-                                            lbl,
-                                            self.config.auto_volume.mode == mode,
-                                            accent,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.config.auto_volume.mode = mode;
-                                            changed = true;
-                                            auto_vol_changed = true;
-                                        }
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(SPACE_MD);
-
-                        settings_row(ui, DSP_LBL_W, "TARGET LEVEL", |ui| {
-                            flow_row(
-                                ui,
-                                CONTROL_H_COMPACT,
-                                egui::vec2(SPACE_SM, SPACE_SM),
-                                |ui| {
-                                    for &(lufs, lbl) in &[
-                                        (-23.0_f32, "-23 LUFS (EBU R128)"),
-                                        (-18.0_f32, "-18 LUFS (REPLAYGAIN)"),
-                                        (-16.0_f32, "-16 LUFS (AUDIOPHILE)"),
-                                        (-14.0_f32, "-14 LUFS (STREAMING)"),
-                                    ] {
-                                        let is_sel =
-                                            (self.config.auto_volume.target_lufs - lufs).abs()
-                                                < 0.15;
-                                        if toggle_chip(ui, lbl, is_sel, SIGNAL).clicked() {
-                                            self.config.auto_volume.target_lufs = lufs;
-                                            changed = true;
-                                            auto_vol_changed = true;
-                                        }
-                                    }
-                                },
-                            );
-                            ui.add_space(SPACE_SM);
-                            ui.horizontal(|ui| {
+                        ui.add_space(SPACE_SM);
+                        settings_row(ui, DSP_LBL_W, "TARGET LUFS", |ui| {
+                            flow_row(ui, CONTROL_H_COMPACT, egui::vec2(SPACE_SM, SPACE_SM), |ui| {
                                 if ui
                                     .add(
                                         egui::Slider::new(
@@ -5213,146 +5863,36 @@ impl AudioPlayerApp {
                                     changed = true;
                                     auto_vol_changed = true;
                                 }
-                            });
-                        });
-                        ui.add_space(SPACE_MD);
-
-                        settings_row(ui, DSP_LBL_W, "PROTECTION", |ui| {
-                            ui.spacing_mut().item_spacing.y = SPACE_XS;
-                            if ui
-                                .checkbox(
-                                    &mut self.config.auto_volume.prevent_clipping,
-                                    "Prevent Clipping (cap positive boost at -1.0 dBFS peak ceiling)",
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                                auto_vol_changed = true;
-                            }
-                            if ui
-                                .checkbox(
-                                    &mut self.config.auto_volume.prefer_replaygain_tags,
-                                    "Prefer Embedded ReplayGain / R128 Tags when available",
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                                auto_vol_changed = true;
-                            }
-                        });
-
-                        ui.add_space(SPACE_MD);
-
-                        // Live Loudness Analysis Telemetry Group
-                        let av = self.status.auto_volume.clone();
-                        let mode = self.config.auto_volume.mode;
-                        styled_sub_group(ui)
-                            .fill(GROUND)
-                            .inner_margin(egui::Margin::symmetric(14, 12))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(swiss_kicker("LIVE LOUDNESS TELEMETRY", BRASS));
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if mode != AutoVolumeMode::Off
-                                                && self.current_track_path().is_some()
-                                                && secondary_button(ui, "↻ RE-ANALYZE", None)
-                                                    .on_hover_text(
-                                                        "Clear cached loudness and freshly scan current track / album",
-                                                    )
-                                                    .clicked()
-                                            {
-                                                force_rescan = true;
-                                            }
-                                        },
-                                    );
-                                });
-                                ui.add_space(SPACE_SM);
-
-                                let (status_txt, status_col) = if mode == AutoVolumeMode::Off {
-                                    ("OFF · ORIGINAL MASTER LEVEL".to_string(), INK_MUTE)
-                                } else if av.bypassed_for_dop {
-                                    ("BYPASSED · BIT-EXACT DoP ACTIVE".to_string(), BRASS)
-                                } else if av.analyzing {
-                                    (
-                                        format!(
-                                            "ANALYZING {} LOUDNESS…",
-                                            mode.short_label()
-                                        ),
-                                        SIGNAL,
+                                if ui
+                                    .checkbox(
+                                        &mut self.config.auto_volume.prevent_clipping,
+                                        "Prevent Clipping",
                                     )
-                                } else if av.active {
-                                    (
-                                        format!("ACTIVE · {} MODE", mode.short_label()),
-                                        MINT,
-                                    )
-                                } else {
-                                    ("READY · LOAD A TRACK".to_string(), INK_MUTE)
-                                };
-
-                                let meas_txt = match (av.measured_lufs, av.peak_dbfs) {
-                                    (Some(lufs), Some(pk)) => {
-                                        format!("{:.1} LUFS · PEAK {:.1} dBFS", lufs, pk)
-                                    }
-                                    (Some(lufs), None) => format!("{:.1} LUFS", lufs),
-                                    _ => "—".to_string(),
-                                };
-
-                                let (gain_txt, gain_col) = if mode == AutoVolumeMode::Off
-                                    || av.bypassed_for_dop
-                                    || !av.active
+                                    .changed()
                                 {
-                                    ("0.0 dB".to_string(), INK_MUTE)
-                                } else if av.peak_limited {
-                                    (
-                                        format!("{:+.1} dB (PEAK SAFE)", av.applied_gain_db),
-                                        SIGNAL,
+                                    changed = true;
+                                    auto_vol_changed = true;
+                                }
+                                if ui
+                                    .checkbox(
+                                        &mut self.config.auto_volume.prefer_replaygain_tags,
+                                        "Prefer ReplayGain Tags",
                                     )
-                                } else if av.applied_gain_db > 0.05 {
-                                    (format!("{:+.1} dB", av.applied_gain_db), BRASS)
-                                } else {
-                                    (format!("{:+.1} dB", av.applied_gain_db), MINT)
-                                };
-
-                                let rows = [
-                                    ("STATUS", status_txt, status_col, true, 11.0_f32),
-                                    ("MEASURED", meas_txt, INK, false, 11.0),
-                                    ("APPLIED GAIN", gain_txt, gain_col, true, 11.5),
-                                    ("SOURCE", av.source_label.clone(), INK_DIM, false, 11.0),
-                                ];
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = SPACE_XS;
-                                    for (k, v, col, strong, sz) in rows {
-                                        ui.horizontal_top(|ui| {
-                                            ui.spacing_mut().item_spacing.x = SPACE_LG;
-                                            ui.allocate_ui_with_layout(
-                                                egui::vec2(96.0, 18.0),
-                                                egui::Layout::left_to_right(egui::Align::Center),
-                                                |ui| {
-                                                    ui.label(swiss_kicker(k, INK_MUTE));
-                                                },
-                                            );
-                                            let rw = ui.available_width().max(40.0);
-                                            ui.vertical(|ui| {
-                                                ui.set_width(rw);
-                                                ui.set_max_width(rw);
-                                                let mut rt = egui::RichText::new(v)
-                                                    .size(sz)
-                                                    .monospace()
-                                                    .color(col);
-                                                if strong {
-                                                    rt = rt.strong();
-                                                }
-                                                ui.add(egui::Label::new(rt).wrap());
-                                            });
-                                        });
-                                    }
-                                });
+                                    .changed()
+                                {
+                                    changed = true;
+                                    auto_vol_changed = true;
+                                }
+                                if self.config.auto_volume.mode != AutoVolumeMode::Off
+                                    && self.current_track_path().is_some()
+                                    && secondary_button(ui, "↻ RE-ANALYZE", None).clicked()
+                                {
+                                    force_rescan = true;
+                                }
                             });
-                    },
-                );
+                        });
+                    });
+                }
 
                 ui.add_space(SPACE_MD);
                 if changed {
@@ -5370,7 +5910,7 @@ impl AudioPlayerApp {
     }
 
     fn render_multichannel_tab(&mut self, ui: &mut egui::Ui) {
-        const MC_LBL_W: f32 = 172.0;
+        const MC_LBL_W: f32 = 186.0;
         let scroll_out = egui::ScrollArea::vertical()
             .id_salt("multichannel_scroll")
             .auto_shrink([false; 2])
@@ -5388,7 +5928,7 @@ impl AudioPlayerApp {
                                     "Native passthrough or normalized stereo / headphone spatial downmix across 1.0, 2.0, 3.0, 4.0, 5.0, 5.1, 6.1, and 7.1 PCM & DSD streams.",
                                 )
                                 .size(12.5)
-                                .color(INK_DIM),
+                                .color(text_secondary()),
                             )
                             .wrap(),
                         );
@@ -5410,7 +5950,7 @@ impl AudioPlayerApp {
                                             ui,
                                             mode.label(),
                                             self.config.multichannel.downmix_mode == mode,
-                                            SIGNAL,
+                                            accent_signal(),
                                         )
                                         .clicked()
                                         {
@@ -5493,6 +6033,8 @@ impl AudioPlayerApp {
                                     egui::vec2(MC_LBL_W, CONTROL_H_COMPACT),
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
+                                        ui.set_min_width(MC_LBL_W);
+                                        ui.set_max_width(MC_LBL_W);
                                         if ui
                                             .checkbox(
                                                 &mut self.config.multichannel.include_lfe_in_downmix,
@@ -5573,7 +6115,7 @@ impl AudioPlayerApp {
                                 "Isolate (S) or Mute (M) individual surround channels in real time.",
                             )
                             .size(12.0)
-                            .color(INK_DIM),
+                            .color(text_secondary()),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if secondary_button(ui, "RESET ALL", None).clicked() {
@@ -5602,12 +6144,13 @@ impl AudioPlayerApp {
                                         let hold = self.peak_hold[ch];
 
                                         egui::Frame::group(ui.style())
-                                            .fill(SURFACE)
+                                            .fill(bg_panel())
                                             .corner_radius(egui::CornerRadius::same(5))
-                                            .stroke(egui::Stroke::new(1.0_f32, RULE))
-                                            .inner_margin(egui::Margin::symmetric(12, 12))
+                                            .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
+                                            .inner_margin(egui::Margin::symmetric(10, 12))
                                             .show(ui, |ui| {
-                                                ui.set_min_width(68.0);
+                                                ui.set_width(74.0);
+                                                ui.set_max_width(74.0);
                                                 ui.vertical_centered(|ui| {
                                                     ui.label(
                                                         egui::RichText::new(format!(
@@ -5616,14 +6159,14 @@ impl AudioPlayerApp {
                                                         ))
                                                         .size(9.0)
                                                         .monospace()
-                                                        .color(INK_MUTE),
+                                                        .color(text_muted()),
                                                     );
                                                     ui.label(
                                                         egui::RichText::new(&lbl)
                                                             .size(12.5)
                                                             .strong()
                                                             .monospace()
-                                                            .color(INK),
+                                                            .color(text_primary()),
                                                     );
                                                     ui.add_space(SPACE_SM);
                                                     paint_vertical_vu(
@@ -5639,20 +6182,20 @@ impl AudioPlayerApp {
                                                         })
                                                         .size(10.0)
                                                         .monospace()
-                                                        .color(INK_MUTE),
+                                                        .color(text_muted()),
                                                     );
                                                     ui.add_space(SPACE_SM);
                                                     ui.horizontal(|ui| {
                                                         ui.spacing_mut().item_spacing.x = SPACE_XS;
                                                         let m_active = self.mute_solo.muted[ch];
-                                                        if toggle_chip(ui, "M", m_active, ALERT)
+                                                        if toggle_chip(ui, "M", m_active, status_danger())
                                                             .clicked()
                                                         {
                                                             self.mute_solo.muted[ch] = !m_active;
                                                             ms_changed = true;
                                                         }
                                                         let s_active = self.mute_solo.solo[ch];
-                                                        if toggle_chip(ui, "S", s_active, BRASS)
+                                                        if toggle_chip(ui, "S", s_active, status_warn())
                                                             .clicked()
                                                         {
                                                             self.mute_solo.solo[ch] = !s_active;
@@ -5687,69 +6230,253 @@ impl AudioPlayerApp {
             .id_salt("eq_tab_scroll")
             .auto_shrink([false; 2])
             .show(ui, |ui| {
-                swiss_module(ui, "01", "10-BAND 64-BIT BIQUAD EQUALIZER", |ui| {
-                    settings_row(ui, 96.0, "MASTER EQ", |ui| {
-                        let eq_on = self.config.eq.enabled;
-                        if ui
-                            .checkbox(
-                                &mut self.config.eq.enabled,
-                                egui::RichText::new(if eq_on {
-                                    "ENGAGED (64-BIT BIQUAD ACTIVE)"
-                                } else {
-                                    "BYPASSED (BIT-TRANSPARENT)"
-                                })
-                                .size(11.0)
-                                .monospace()
-                                .strong()
-                                .color(if eq_on { SIGNAL } else { INK_DIM }),
-                            )
-                            .changed()
+                // ── 01 / Peace Equalizer APO Command Bar ──
+                swiss_module(ui, "01", "PEACE PARAMETRIC EQUALIZER · 64-BIT BIQUAD", |ui| {
+                    flow_row(ui, CONTROL_H_COMPACT, egui::vec2(6.0, 6.0), |ui| {
+                        // Presets ComboBox
+                        egui::ComboBox::from_id_salt("eq_preset_box")
+                            .width(164.0)
+                            .selected_text(&self.config.eq.preset_name)
+                            .show_ui(ui, |ui| {
+                                for &(name, preamp, bands) in EqSettings::presets() {
+                                    if ui
+                                        .selectable_label(
+                                            self.config.eq.preset_name == name,
+                                            name,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.config.eq.preset_name = name.to_string();
+                                        self.config.eq.preamp_db = preamp;
+                                        self.config.eq.bands_db = bands;
+                                        self.config.eq.enabled = name != "Flat";
+                                        changed = true;
+                                    }
+                                }
+                                ui.separator();
+                                if ui
+                                    .selectable_label(
+                                        self.config.eq.preset_name == "Harman Over-Ear",
+                                        "Harman Over-Ear",
+                                    )
+                                    .clicked()
+                                {
+                                    self.config.eq.preset_name = "Harman Over-Ear".into();
+                                    self.config.eq.preamp_db = -5.5;
+                                    self.config.eq.bands_db =
+                                        [5.5, 4.0, 1.5, -1.0, 0.0, 0.5, 2.0, 3.5, 1.0, -1.0];
+                                    self.config.eq.enabled = true;
+                                    changed = true;
+                                }
+                                if ui
+                                    .selectable_label(
+                                        self.config.eq.preset_name == "De-Ess 7.5k",
+                                        "De-Ess (Sibilance Cut)",
+                                    )
+                                    .clicked()
+                                {
+                                    self.config.eq.preset_name = "De-Ess 7.5k".into();
+                                    self.config.eq.preamp_db = 0.0;
+                                    self.config.eq.bands_db =
+                                        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.5, -2.0, -5.0, -1.0];
+                                    self.config.eq.enabled = true;
+                                    changed = true;
+                                }
+                            });
+
+                        // Instant A / B Compare
+                        if toggle_chip(ui, "A", !self.eq_slot_is_b, accent_signal()).clicked()
+                            && self.eq_slot_is_b
                         {
+                            std::mem::swap(&mut self.config.eq, &mut self.eq_slot_b);
+                            self.eq_slot_is_b = false;
+                            changed = true;
+                        }
+                        if toggle_chip(ui, "B", self.eq_slot_is_b, accent_signal()).clicked()
+                            && !self.eq_slot_is_b
+                        {
+                            std::mem::swap(&mut self.config.eq, &mut self.eq_slot_b);
+                            self.eq_slot_is_b = true;
+                            changed = true;
+                        }
+                        let copy_lbl = if self.eq_slot_is_b { "B→A" } else { "A→B" };
+                        if secondary_button(ui, copy_lbl, None)
+                            .on_hover_text("Copy current EQ slot to the other A/B compare slot")
+                            .clicked()
+                        {
+                            self.eq_slot_b = self.config.eq.clone();
+                            self.show_toast("COPIED EQ TO COMPARE SLOT", false);
+                        }
+
+                        // Peace Prevent Clipping (Auto-Preamp)
+                        let noclip_lbl = if self.config.eq.prevent_clipping {
+                            "NO-CLIP ON"
+                        } else {
+                            "NO-CLIP OFF"
+                        };
+                        if toggle_chip(
+                            ui,
+                            noclip_lbl,
+                            self.config.eq.prevent_clipping,
+                            status_active(),
+                        )
+                        .on_hover_text(
+                            "Peace Prevent Clipping: automatically trims preamp from true biquad magnitude peak",
+                        )
+                        .clicked()
+                        {
+                            self.config.eq.prevent_clipping = !self.config.eq.prevent_clipping;
+                            changed = true;
+                        }
+
+                        // Equalizer APO / AutoEQ .txt Import & Export Modal
+                        if secondary_button(ui, "APO .TXT", None)
+                            .on_hover_text("Import or export Equalizer APO / Peace / AutoEQ .txt config")
+                            .clicked()
+                        {
+                            self.apo_text_buf = self.config.eq.export_apo_text();
+                            self.show_apo_modal = true;
+                        }
+
+                        if secondary_button(ui, "FLAT", None).clicked() {
+                            self.config.eq.preamp_db = 0.0;
+                            self.config.eq.bands_db = [0.0; 10];
+                            for b in &mut self.config.eq.custom_bands {
+                                b.gain_db = 0.0;
+                            }
+                            self.config.eq.preset_name = "Flat".into();
                             changed = true;
                         }
                     });
+
                     ui.add_space(SPACE_SM);
 
-                    settings_row(ui, 96.0, "PRESET", |ui| {
-                        flow_row(
-                            ui,
-                            CONTROL_H_COMPACT,
-                            egui::vec2(SPACE_SM, SPACE_SM),
-                            |ui| {
-                                egui::ComboBox::from_id_salt("eq_preset_box")
-                                    .width(ui.available_width().min(185.0))
-                                    .selected_text(&self.config.eq.preset_name)
-                                    .show_ui(ui, |ui| {
-                                        for &(name, preamp, bands) in EqSettings::presets() {
-                                            if ui
-                                                .selectable_label(
-                                                    self.config.eq.preset_name == name,
-                                                    name,
-                                                )
-                                                .clicked()
-                                            {
-                                                self.config.eq.preset_name = name.to_string();
-                                                self.config.eq.preamp_db = preamp;
-                                                self.config.eq.bands_db = bands;
-                                                self.config.eq.enabled = name != "Flat";
-                                                changed = true;
-                                            }
+                    // ── True Analytical Biquad Magnitude Curve (20 Hz – 20 kHz) ──
+                    self.paint_eq_response_curve(ui, 128.0);
+
+                    ui.add_space(SPACE_SM);
+
+                    // ── Selected Custom Band Parametric Inspector (Peace Type, Hz, Q, Channel, On/Off) ──
+                    if let EqBandSelection::Custom(sel_idx) = self.eq_selected_band {
+                        if sel_idx < self.config.eq.custom_bands.len() {
+                            let mut delete_sel = false;
+                            styled_sub_group(ui)
+                                .fill(bg_chassis())
+                                .inner_margin(egui::Margin::symmetric(10, 7))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    flow_row(ui, 26.0, egui::vec2(8.0, 6.0), |ui| {
+                                        let band = &mut self.config.eq.custom_bands[sel_idx];
+                                        ui.label(swiss_kicker(
+                                            &format!("BAND {}", band.label()),
+                                            accent_signal(),
+                                        ));
+
+                                        egui::ComboBox::from_id_salt("eq_band_filter_type")
+                                            .width(96.0)
+                                            .selected_text(band.filter_type.apo_code())
+                                            .show_ui(ui, |ui| {
+                                                for (ft, name) in [
+                                                    (EqFilterType::Peak, "PK · Peak"),
+                                                    (EqFilterType::LowShelf, "LSC · Low Shelf"),
+                                                    (EqFilterType::HighShelf, "HSC · High Shelf"),
+                                                    (EqFilterType::LowPass, "LP · Low Pass"),
+                                                    (EqFilterType::HighPass, "HP · High Pass"),
+                                                    (EqFilterType::BandPass, "BP · Band Pass"),
+                                                    (EqFilterType::Notch, "NO · Notch"),
+                                                ] {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut band.filter_type,
+                                                            ft,
+                                                            name,
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        changed = true;
+                                                    }
+                                                }
+                                            });
+
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut band.freq_hz)
+                                                    .range(20.0..=20_000.0)
+                                                    .speed(5.0)
+                                                    .suffix(" Hz")
+                                                    .fixed_decimals(0),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut band.q)
+                                                    .range(0.1..=18.0)
+                                                    .speed(0.05)
+                                                    .prefix("Q ")
+                                                    .fixed_decimals(2),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+
+                                        egui::ComboBox::from_id_salt("eq_band_channel")
+                                            .width(66.0)
+                                            .selected_text(match band.channel {
+                                                EqChannelTarget::All => "L+R",
+                                                EqChannelTarget::Left => "Left",
+                                                EqChannelTarget::Right => "Right",
+                                            })
+                                            .show_ui(ui, |ui| {
+                                                for (ch, lbl) in [
+                                                    (EqChannelTarget::All, "L+R"),
+                                                    (EqChannelTarget::Left, "Left"),
+                                                    (EqChannelTarget::Right, "Right"),
+                                                ] {
+                                                    if ui
+                                                        .selectable_value(&mut band.channel, ch, lbl)
+                                                        .changed()
+                                                    {
+                                                        changed = true;
+                                                    }
+                                                }
+                                            });
+
+                                        if toggle_chip(
+                                            ui,
+                                            if band.enabled { "ON" } else { "OFF" },
+                                            band.enabled,
+                                            status_active(),
+                                        )
+                                        .clicked()
+                                        {
+                                            band.enabled = !band.enabled;
+                                            changed = true;
+                                        }
+
+                                        if ghost_button(ui, "DELETE", Some(status_danger()))
+                                            .clicked()
+                                        {
+                                            delete_sel = true;
                                         }
                                     });
-                                if secondary_button(ui, "RESET FLAT", None).clicked() {
-                                    self.config.eq.preamp_db = 0.0;
-                                    self.config.eq.bands_db = [0.0; 10];
-                                    self.config.eq.preset_name = "Flat".into();
-                                    changed = true;
-                                }
-                            },
-                        );
-                    });
+                                });
+                            if delete_sel {
+                                self.config.eq.custom_bands.remove(sel_idx);
+                                self.eq_selected_band = EqBandSelection::Core(0);
+                                changed = true;
+                            }
+                            ui.add_space(SPACE_SM);
+                        }
+                    }
 
-                    ui.add_space(SPACE_MD);
-
+                    // ── Full-Width Slider Console (Preamp + 10 Core Bands + Custom Bands) ──
                     styled_sub_group(ui)
-                        .inner_margin(egui::Margin::symmetric(16, 18))
+                        .inner_margin(egui::Margin::symmetric(14, 14))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             egui::ScrollArea::horizontal()
@@ -5757,26 +6484,26 @@ impl AudioPlayerApp {
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = SPACE_SM;
+                                        ui.spacing_mut().item_spacing.x = 6.0;
 
-                                        // Preamp column
-                                        ui.allocate_ui(egui::vec2(50.0, 206.0), |ui| {
+                                        // Preamp column (±24 dB Peace range)
+                                        ui.allocate_ui(egui::vec2(48.0, 198.0), |ui| {
                                             ui.vertical_centered(|ui| {
                                                 ui.label(
                                                     egui::RichText::new(format!(
                                                         "{:+.1}",
                                                         self.config.eq.preamp_db
                                                     ))
-                                                    .size(10.5)
+                                                    .size(10.0)
                                                     .monospace()
-                                                    .color(BRASS),
+                                                    .color(status_warn()),
                                                 );
-                                                ui.add_space(SPACE_SM);
+                                                ui.add_space(6.0);
                                                 if ui
                                                     .add(
                                                         egui::Slider::new(
                                                             &mut self.config.eq.preamp_db,
-                                                            -12.0..=12.0,
+                                                            -24.0..=24.0,
                                                         )
                                                         .vertical()
                                                         .show_value(false),
@@ -5786,62 +6513,278 @@ impl AudioPlayerApp {
                                                     self.config.eq.preset_name = "Custom".into();
                                                     changed = true;
                                                 }
-                                                ui.add_space(SPACE_SM);
+                                                ui.add_space(6.0);
                                                 ui.label(
                                                     egui::RichText::new("PRE")
-                                                        .size(10.5)
+                                                        .size(10.0)
                                                         .monospace()
                                                         .strong()
-                                                        .color(BRASS),
+                                                        .color(status_warn()),
                                                 );
                                             });
                                         });
 
-                                        v_hairline(ui, 186.0);
+                                        v_hairline(ui, 178.0);
 
                                         for (i, &freq_label) in EQ_LABELS.iter().enumerate() {
-                                            ui.allocate_ui(egui::vec2(48.0, 206.0), |ui| {
+                                            let is_sel =
+                                                self.eq_selected_band == EqBandSelection::Core(i);
+                                            ui.allocate_ui(egui::vec2(44.0, 198.0), |ui| {
                                                 ui.vertical_centered(|ui| {
                                                     let val = self.config.eq.bands_db[i];
                                                     ui.label(
                                                         egui::RichText::new(format!("{:+.1}", val))
-                                                            .size(10.5)
+                                                            .size(10.0)
                                                             .monospace()
                                                             .color(if val.abs() > 0.1 {
-                                                                SIGNAL
+                                                                accent_signal()
                                                             } else {
-                                                                INK_MUTE
+                                                                text_muted()
                                                             }),
                                                     );
-                                                    ui.add_space(SPACE_SM);
+                                                    ui.add_space(6.0);
                                                     if ui
                                                         .add(
                                                             egui::Slider::new(
                                                                 &mut self.config.eq.bands_db[i],
-                                                                -12.0..=12.0,
+                                                                -24.0..=24.0,
                                                             )
                                                             .vertical()
                                                             .show_value(false),
                                                         )
                                                         .changed()
                                                     {
+                                                        self.eq_selected_band =
+                                                            EqBandSelection::Core(i);
                                                         self.config.eq.preset_name =
                                                             "Custom".into();
                                                         self.config.eq.enabled = true;
                                                         changed = true;
                                                     }
-                                                    ui.add_space(SPACE_SM);
-                                                    ui.label(
-                                                        egui::RichText::new(freq_label)
-                                                            .size(10.5)
-                                                            .monospace()
-                                                            .color(INK_DIM),
-                                                    );
+                                                    ui.add_space(6.0);
+                                                    if ui
+                                                        .add(
+                                                            egui::Label::new(
+                                                                egui::RichText::new(freq_label)
+                                                                    .size(10.0)
+                                                                    .monospace()
+                                                                    .color(if is_sel {
+                                                                        accent_signal()
+                                                                    } else {
+                                                                        text_secondary()
+                                                                    }),
+                                                            )
+                                                            .sense(egui::Sense::click()),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.eq_selected_band =
+                                                            EqBandSelection::Core(i);
+                                                    }
                                                 });
                                             });
                                         }
+
+                                        if !self.config.eq.custom_bands.is_empty() {
+                                            v_hairline(ui, 178.0);
+                                            for idx in 0..self.config.eq.custom_bands.len() {
+                                                let lbl = self.config.eq.custom_bands[idx].label();
+                                                let val = self.config.eq.custom_bands[idx].gain_db;
+                                                let is_sel = self.eq_selected_band
+                                                    == EqBandSelection::Custom(idx);
+                                                ui.allocate_ui(egui::vec2(50.0, 208.0), |ui| {
+                                                    ui.vertical_centered(|ui| {
+                                                        ui.label(
+                                                            egui::RichText::new(format!(
+                                                                "{:+.1}",
+                                                                val
+                                                            ))
+                                                            .size(10.0)
+                                                            .monospace()
+                                                            .color(if is_sel {
+                                                                status_warn()
+                                                            } else {
+                                                                accent_signal()
+                                                            }),
+                                                        );
+                                                        ui.add_space(6.0);
+                                                        if ui
+                                                            .add(
+                                                                egui::Slider::new(
+                                                                    &mut self
+                                                                        .config
+                                                                        .eq
+                                                                        .custom_bands[idx]
+                                                                        .gain_db,
+                                                                    -24.0..=24.0,
+                                                                )
+                                                                .vertical()
+                                                                .show_value(false),
+                                                            )
+                                                            .changed()
+                                                        {
+                                                            self.eq_selected_band =
+                                                                EqBandSelection::Custom(idx);
+                                                            self.config.eq.preset_name =
+                                                                "Custom".into();
+                                                            self.config.eq.enabled = true;
+                                                            changed = true;
+                                                        }
+                                                        ui.add_space(6.0);
+                                                        if ui
+                                                            .add(
+                                                                egui::Label::new(
+                                                                    egui::RichText::new(&lbl)
+                                                                        .size(10.0)
+                                                                        .monospace()
+                                                                        .strong()
+                                                                        .color(if is_sel {
+                                                                            accent_signal()
+                                                                        } else {
+                                                                            status_warn()
+                                                                        }),
+                                                                )
+                                                                .sense(egui::Sense::click()),
+                                                            )
+                                                            .on_hover_text(
+                                                                "Click to edit filter type, Hz, Q & channel",
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.eq_selected_band =
+                                                                EqBandSelection::Custom(idx);
+                                                        }
+                                                    });
+                                                });
+                                            }
+                                        }
                                     });
                                 });
+                        });
+
+                    ui.add_space(SPACE_SM);
+
+                    // ── Peace Global Stereo Effects & Add Custom Frequency Bar ──
+                    styled_sub_group(ui)
+                        .fill(bg_chassis())
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            flow_row(ui, CONTROL_H_COMPACT, egui::vec2(8.0, 6.0), |ui| {
+                                if toggle_chip(
+                                    ui,
+                                    if self.config.eq.enabled { "EQ ON" } else { "BYPASSED" },
+                                    self.config.eq.enabled,
+                                    accent_signal(),
+                                )
+                                .clicked()
+                                {
+                                    self.config.eq.enabled = !self.config.eq.enabled;
+                                    changed = true;
+                                }
+                                if toggle_chip(ui, "MONO", self.config.eq.mono, status_warn())
+                                    .clicked()
+                                {
+                                    self.config.eq.mono = !self.config.eq.mono;
+                                    self.config.eq.enabled = true;
+                                    changed = true;
+                                }
+                                if toggle_chip(
+                                    ui,
+                                    "SWAP L/R",
+                                    self.config.eq.swap_lr,
+                                    status_warn(),
+                                )
+                                .clicked()
+                                {
+                                    self.config.eq.swap_lr = !self.config.eq.swap_lr;
+                                    self.config.eq.enabled = true;
+                                    changed = true;
+                                }
+
+                                ui.label(swiss_kicker("BAL", text_muted()));
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut self.config.eq.balance, -1.0..=1.0)
+                                            .show_value(false),
+                                    )
+                                    .changed()
+                                {
+                                    self.config.eq.enabled = true;
+                                    changed = true;
+                                }
+                                let bal_txt = if self.config.eq.balance.abs() < 0.02 {
+                                    "C".to_string()
+                                } else if self.config.eq.balance < 0.0 {
+                                    format!("L{}%", (self.config.eq.balance.abs() * 100.0) as i32)
+                                } else {
+                                    format!("R{}%", (self.config.eq.balance * 100.0) as i32)
+                                };
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            egui::RichText::new(bal_txt)
+                                                .size(10.5)
+                                                .monospace()
+                                                .strong()
+                                                .color(text_primary()),
+                                        )
+                                        .sense(egui::Sense::click()),
+                                    )
+                                    .on_hover_text("Click to recenter L/R balance")
+                                    .clicked()
+                                {
+                                    self.config.eq.balance = 0.0;
+                                    changed = true;
+                                }
+
+                                let te = ui.add_sized(
+                                    egui::vec2(114.0, CONTROL_H_COMPACT),
+                                    egui::TextEdit::singleline(&mut self.new_eq_freq_buf)
+                                        .vertical_align(egui::Align::Center)
+                                        .margin(egui::Margin::symmetric(8, 5))
+                                        .hint_text("+ Hz (e.g. 3.2k)"),
+                                );
+                                let submit = (te.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                    || secondary_button(ui, "+ BAND", Some(accent_signal()))
+                                        .clicked();
+                                if submit {
+                                    let raw = self.new_eq_freq_buf.trim().to_lowercase();
+                                    let parsed = if let Some(k) = raw
+                                        .strip_suffix("khz")
+                                        .or_else(|| raw.strip_suffix('k'))
+                                    {
+                                        k.trim().parse::<f32>().ok().map(|v| v * 1000.0)
+                                    } else {
+                                        raw.trim_end_matches("hz").trim().parse::<f32>().ok()
+                                    };
+                                    if let Some(hz) = parsed {
+                                        if (20.0..=20_000.0).contains(&hz) {
+                                            self.config.eq.custom_bands.push(CustomEqBand::new(hz));
+                                            self.config.eq.custom_bands.sort_by(|a, b| {
+                                                a.freq_hz
+                                                    .partial_cmp(&b.freq_hz)
+                                                    .unwrap_or(std::cmp::Ordering::Equal)
+                                            });
+                                            if let Some(pos) = self
+                                                .config
+                                                .eq
+                                                .custom_bands
+                                                .iter()
+                                                .position(|b| (b.freq_hz - hz).abs() < 1.0)
+                                            {
+                                                self.eq_selected_band =
+                                                    EqBandSelection::Custom(pos);
+                                            }
+                                            self.config.eq.enabled = true;
+                                            self.config.eq.preset_name = "Custom".into();
+                                            self.new_eq_freq_buf.clear();
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                            });
                         });
                 });
             });
@@ -5851,6 +6794,671 @@ impl AudioPlayerApp {
         if changed {
             self.push_config();
         }
+    }
+
+    fn paint_eq_response_curve(&self, ui: &mut egui::Ui, height: f32) {
+        let width = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        let p = ui.painter_at(rect);
+
+        p.rect_filled(rect, egui::CornerRadius::same(RADIUS_CONTROL), bg_well());
+        p.rect_stroke(
+            rect,
+            egui::CornerRadius::same(RADIUS_CONTROL),
+            egui::Stroke::new(1.0_f32, border_subtle()),
+            egui::StrokeKind::Inside,
+        );
+
+        let plot = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 10.0, rect.top() + 20.0),
+            egui::pos2(rect.right() - 10.0, rect.bottom() - 14.0),
+        );
+        let mid_y = plot.center().y;
+        let scale_y = (plot.height() * 0.44) / 18.0;
+
+        for db in [-12.0_f32, 0.0, 12.0] {
+            let y = mid_y - db * scale_y;
+            p.line_segment(
+                [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+                egui::Stroke::new(1.0_f32, border_subtle()),
+            );
+        }
+
+        const N: usize = 96;
+        let log_min = 20.0_f64.ln();
+        let log_max = 20_000.0_f64.ln();
+        let fs = 48_000.0_f64;
+
+        let mut dbs = [0.0_f32; N];
+        let mut max_boost = 0.0_f32;
+        for (i, slot) in dbs.iter_mut().enumerate() {
+            let f = (log_min + (log_max - log_min) * (i as f64 / (N - 1) as f64)).exp();
+            let mut mag2 = 1.0_f64;
+            for (idx, &g) in self.config.eq.bands_db.iter().enumerate() {
+                let ft = match idx {
+                    0 => EqFilterType::LowShelf,
+                    9 => EqFilterType::HighShelf,
+                    _ => EqFilterType::Peak,
+                };
+                mag2 *= eval_biquad_mag_sq(ft, fs, EQ_FREQUENCIES[idx], 1.414, g as f64, f);
+            }
+            for b in &self.config.eq.custom_bands {
+                if b.enabled {
+                    mag2 *= eval_biquad_mag_sq(
+                        b.filter_type,
+                        fs,
+                        b.freq_hz as f64,
+                        b.q as f64,
+                        b.gain_db as f64,
+                        f,
+                    );
+                }
+            }
+            let db = (10.0 * mag2.max(1e-12).log10()) as f32;
+            *slot = db;
+            if db > max_boost {
+                max_boost = db;
+            }
+        }
+
+        let eff_pre = if self.config.eq.prevent_clipping
+            && self.config.eq.preamp_db + max_boost > 0.0
+        {
+            -max_boost - 0.1
+        } else {
+            self.config.eq.preamp_db
+        };
+        let final_peak = eff_pre + max_boost;
+
+        let (peak_txt, peak_col) = if !self.config.eq.enabled {
+            ("BYPASSED".to_string(), text_muted())
+        } else if final_peak > 0.05 {
+            (
+                format!("CLIP RISK {:+.1} dB · ENABLE NO-CLIP", final_peak),
+                accent_signal(),
+            )
+        } else if self.config.eq.prevent_clipping && max_boost > 0.1 {
+            (
+                format!("NO-CLIP AUTO PRE {:.1} dB · PEAK {:.1} dB", eff_pre, final_peak),
+                status_active(),
+            )
+        } else {
+            (format!("SAFE · PEAK {:+.1} dB", final_peak), status_active())
+        };
+
+        p.text(
+            egui::pos2(rect.left() + 10.0, rect.top() + 5.0),
+            egui::Align2::LEFT_TOP,
+            "TRUE BIQUAD RESPONSE (20 HZ – 20 KHZ)",
+            egui::FontId::monospace(8.5),
+            text_muted(),
+        );
+        p.text(
+            egui::pos2(rect.right() - 10.0, rect.top() + 5.0),
+            egui::Align2::RIGHT_TOP,
+            peak_txt,
+            egui::FontId::monospace(8.5),
+            peak_col,
+        );
+
+        let mut pts = Vec::with_capacity(N);
+        for (i, &db) in dbs.iter().enumerate() {
+            let x = plot.left() + plot.width() * (i as f32 / (N - 1) as f32);
+            let y = (mid_y - (db + eff_pre) * scale_y).clamp(plot.top(), plot.bottom());
+            pts.push(egui::pos2(x, y));
+        }
+
+        let fill_col = egui::Color32::from_rgba_unmultiplied(
+            accent_signal().r(),
+            accent_signal().g(),
+            accent_signal().b(),
+            if atelier_is_dark() { 48 } else { 36 },
+        );
+        for seg in pts.windows(2) {
+            let a = seg[0];
+            let b = seg[1];
+            p.add(egui::Shape::convex_polygon(
+                vec![a, b, egui::pos2(b.x, mid_y), egui::pos2(a.x, mid_y)],
+                fill_col,
+                egui::Stroke::NONE,
+            ));
+        }
+        p.add(egui::Shape::line(
+            pts,
+            egui::Stroke::new(2.0_f32, text_primary()),
+        ));
+
+        for (i, &g) in self.config.eq.bands_db.iter().enumerate() {
+            let frac = ((EQ_FREQUENCIES[i].ln() - log_min) / (log_max - log_min)) as f32;
+            let x = plot.left() + plot.width() * frac.clamp(0.0, 1.0);
+            let y = (mid_y - (g + eff_pre) * scale_y).clamp(plot.top(), plot.bottom());
+            p.circle_filled(egui::pos2(x, y), 2.8, accent_signal());
+        }
+        for (i, b) in self.config.eq.custom_bands.iter().enumerate() {
+            let frac = (((b.freq_hz as f64).ln() - log_min) / (log_max - log_min)) as f32;
+            let x = plot.left() + plot.width() * frac.clamp(0.0, 1.0);
+            let y = (mid_y - (b.gain_db + eff_pre) * scale_y).clamp(plot.top(), plot.bottom());
+            let is_sel = self.eq_selected_band == EqBandSelection::Custom(i);
+            p.circle_filled(
+                egui::pos2(x, y),
+                if is_sel { 4.2 } else { 3.2 },
+                status_warn(),
+            );
+        }
+    }
+
+    fn render_apo_import_export_modal(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_apo_modal;
+        let mut do_import = false;
+        egui::Window::new("Equalizer APO / Peace / AutoEQ (.txt)")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size(egui::vec2(540.0, 340.0))
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Paste any Equalizer APO / Oratory1990 / AutoEQ config to import, or copy your current Sonora EQ below.",
+                    )
+                    .size(11.5)
+                    .color(text_secondary()),
+                );
+                ui.add_space(SPACE_SM);
+                egui::ScrollArea::vertical()
+                    .max_height(210.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.apo_text_buf)
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(11),
+                        );
+                    });
+                ui.add_space(SPACE_SM);
+                ui.horizontal(|ui| {
+                    if secondary_button(ui, "LOAD SAMPLE HD 600", None).clicked() {
+                        self.apo_text_buf = "# Sennheiser HD 600 — AutoEQ Harman Target\n\
+Preamp: -5.8 dB\n\
+Filter 1: ON LSC Fc 105 Hz Gain 5.5 dB Q 0.71\n\
+Filter 2: ON PK Fc 205 Hz Gain -1.8 dB Q 1.10\n\
+Filter 3: ON PK Fc 1450 Hz Gain -1.2 dB Q 1.80\n\
+Filter 4: ON PK Fc 3200 Hz Gain -2.4 dB Q 2.20\n\
+Filter 5: ON PK Fc 5800 Hz Gain 1.8 dB Q 3.00\n\
+Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
+                            .to_string();
+                    }
+                    if secondary_button(ui, "COPY .TXT", None).clicked() {
+                        ctx.copy_text(self.apo_text_buf.clone());
+                        self.show_toast("COPIED EQUALIZER APO .TXT", false);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if primary_button(ui, "IMPORT INTO EQ").clicked() {
+                            do_import = true;
+                        }
+                    });
+                });
+            });
+        if do_import {
+            let n = self.config.eq.import_apo_text(&self.apo_text_buf);
+            if n > 0 {
+                self.eq_selected_band = EqBandSelection::Custom(0);
+            }
+            self.push_config();
+            self.show_toast(format!("IMPORTED {} APO FILTER(S)", n), false);
+            open = false;
+        }
+        self.show_apo_modal = open;
+    }
+
+    fn install_downloaded_update(
+        &mut self,
+        ctx: &egui::Context,
+        installer_path: &Path,
+        version: &str,
+    ) {
+        self.config.save();
+        self.library.save();
+        self.engine.send(AudioCommand::Stop);
+        match self.updater.launch_installer(installer_path, version) {
+            Ok(()) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(err) => {
+                self.show_toast(format!("UPDATE INSTALL FAILED · {}", err), true);
+            }
+        }
+    }
+
+    fn render_update_modal(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_update_modal = false;
+            return;
+        }
+
+        let mut open = self.show_update_modal;
+        let mut close_clicked = false;
+        let state = self.updater.snapshot();
+        let mut trigger_check = false;
+        let mut trigger_download: Option<crate::updater::ReleaseInfo> = None;
+        let mut trigger_install: Option<(PathBuf, String)> = None;
+        let mut trigger_skip: Option<String> = None;
+        let mut settings_changed = false;
+
+        egui::Window::new("Software Updates")
+            .id(egui::Id::new("sonora_update_modal"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size(egui::vec2(500.0, 0.0))
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                // Header status strip
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("SONORA AUTO-UPDATE")
+                            .size(13.0)
+                            .strong()
+                            .color(text_primary()),
+                    );
+                    let (badge_txt, badge_col) = match &state {
+                        UpdateState::Idle => (format!("v{}", CURRENT_VERSION), text_muted()),
+                        UpdateState::Checking => ("CHECKING…".to_string(), status_warn()),
+                        UpdateState::UpToDate { .. } => ("UP TO DATE".to_string(), status_active()),
+                        UpdateState::Available(r) => {
+                            (format!("v{} AVAILABLE", r.version), accent_signal())
+                        }
+                        UpdateState::Downloading {
+                            downloaded, total, ..
+                        } => {
+                            let pct = total
+                                .filter(|&t| t > 0)
+                                .map(|t| ((*downloaded as f64 / t as f64) * 100.0).min(100.0))
+                                .unwrap_or(0.0);
+                            (format!("DOWNLOADING {:.0}%", pct), status_warn())
+                        }
+                        UpdateState::ReadyToInstall { release, .. } => {
+                            (format!("v{} READY", release.version), status_active())
+                        }
+                        UpdateState::Installing { version } => {
+                            (format!("INSTALLING v{}…", version), status_active())
+                        }
+                        UpdateState::Error(_) => ("CHECK FAILED".to_string(), status_danger()),
+                    };
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        stamp_tag(ui, &badge_txt, badge_col);
+                    });
+                });
+
+                ui.add_space(SPACE_SM);
+
+                // Current build info
+                let last_checked_str = if self.config.auto_update.last_checked_unix == 0 {
+                    "Never".to_string()
+                } else {
+                    let ago = now_unix_secs()
+                        .saturating_sub(self.config.auto_update.last_checked_unix);
+                    if ago < 60 {
+                        "Just now".to_string()
+                    } else if ago < 3600 {
+                        format!("{} min ago", ago / 60)
+                    } else if ago < 86_400 {
+                        format!("{} hr ago", ago / 3600)
+                    } else {
+                        format!("{} day(s) ago", ago / 86_400)
+                    }
+                };
+                styled_sub_group(ui)
+                    .fill(bg_chassis())
+                    .inner_margin(egui::Margin::symmetric(12, 9))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "INSTALLED · v{}",
+                                    CURRENT_VERSION
+                                ))
+                                .size(10.5)
+                                .monospace()
+                                .color(text_primary()),
+                            );
+                            ui.label(
+                                egui::RichText::new("·")
+                                    .size(10.5)
+                                    .color(text_muted()),
+                            );
+                            ui.label(
+                                egui::RichText::new(GITHUB_REPO)
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(text_secondary()),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "CHECKED · {}",
+                                            last_checked_str
+                                        ))
+                                        .size(10.0)
+                                        .monospace()
+                                        .color(text_muted()),
+                                    );
+                                },
+                            );
+                        });
+                    });
+
+                ui.add_space(SPACE_SM);
+
+                // Auto-Update Preferences
+                styled_sub_group(ui)
+                    .fill(bg_well())
+                    .inner_margin(egui::Margin::symmetric(12, 9))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if ui
+                            .checkbox(
+                                &mut self.config.auto_update.enabled,
+                                egui::RichText::new("Automatically check for updates on startup")
+                                    .size(11.5)
+                                    .color(text_primary()),
+                            )
+                            .changed()
+                        {
+                            settings_changed = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                self.config.auto_update.enabled,
+                                egui::Checkbox::new(
+                                    &mut self.config.auto_update.auto_download,
+                                    egui::RichText::new(
+                                        "Download new Windows installers automatically in the background",
+                                    )
+                                    .size(11.5)
+                                    .color(text_primary()),
+                                ),
+                            )
+                            .changed()
+                        {
+                            settings_changed = true;
+                        }
+                    });
+
+                ui.add_space(SPACE_SM);
+
+                // Live State Content
+                match &state {
+                    UpdateState::Idle => {
+                        ui.label(
+                            egui::RichText::new(
+                                "Click Check Now to query GitHub Releases for the latest Sonora build.",
+                            )
+                            .size(11.5)
+                            .color(text_secondary()),
+                        );
+                    }
+                    UpdateState::Checking => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                egui::RichText::new("Querying GitHub Releases…")
+                                    .size(11.5)
+                                    .color(text_secondary()),
+                            );
+                        });
+                    }
+                    UpdateState::UpToDate { latest_version, .. } => {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "You are running the latest version of Sonora (v{}).",
+                                latest_version
+                            ))
+                            .size(11.5)
+                            .color(status_active()),
+                        );
+                    }
+                    UpdateState::Error(msg) => {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("Update check error: {}", msg))
+                                    .size(11.5)
+                                    .color(status_danger()),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    UpdateState::Installing { version } => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Launching Sonora v{} installer and restarting…",
+                                    version
+                                ))
+                                .size(11.5)
+                                .color(status_active()),
+                            );
+                        });
+                    }
+                    UpdateState::Available(release)
+                    | UpdateState::Downloading { release, .. }
+                    | UpdateState::ReadyToInstall { release, .. } => {
+                        styled_sub_group(ui)
+                            .fill(bg_chassis())
+                            .stroke(egui::Stroke::new(1.0_f32, accent_signal()))
+                            .inner_margin(egui::Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&release.title)
+                                            .size(12.5)
+                                            .strong()
+                                            .color(text_primary()),
+                                    );
+                                    if !release.published_date.is_empty() {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(&release.published_date)
+                                                        .size(10.0)
+                                                        .monospace()
+                                                        .color(text_muted()),
+                                                );
+                                            },
+                                        );
+                                    }
+                                });
+                                if !release.notes.is_empty() {
+                                    ui.add_space(6.0);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("update_release_notes_scroll")
+                                        .max_height(130.0)
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&release.notes)
+                                                        .size(11.0)
+                                                        .color(text_secondary()),
+                                                )
+                                                .wrap(),
+                                            );
+                                        });
+                                }
+
+                                if let UpdateState::Downloading {
+                                    downloaded, total, ..
+                                } = &state
+                                {
+                                    ui.add_space(SPACE_SM);
+                                    let frac = total
+                                        .filter(|&t| t > 0)
+                                        .map(|t| (*downloaded as f32 / t as f32).clamp(0.0, 1.0))
+                                        .unwrap_or(0.0);
+                                    let (bar_r, _) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 6.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let p = ui.painter();
+                                    p.rect_filled(
+                                        bar_r,
+                                        egui::CornerRadius::same(3),
+                                        bg_control(),
+                                    );
+                                    if frac > 0.0 {
+                                        let fill_r = egui::Rect::from_min_size(
+                                            bar_r.min,
+                                            egui::vec2(bar_r.width() * frac, bar_r.height()),
+                                        );
+                                        p.rect_filled(
+                                            fill_r,
+                                            egui::CornerRadius::same(3),
+                                            accent_signal(),
+                                        );
+                                    }
+                                    ui.add_space(4.0);
+                                    let prog_lbl = match total {
+                                        Some(t) if *t > 0 => format!(
+                                            "Downloading {} · {} / {} ({:.0}%)",
+                                            release
+                                                .asset_name
+                                                .as_deref()
+                                                .unwrap_or("installer"),
+                                            format_bytes(*downloaded),
+                                            format_bytes(*t),
+                                            frac * 100.0
+                                        ),
+                                        _ => format!("Downloaded {}", format_bytes(*downloaded)),
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(prog_lbl)
+                                            .size(10.0)
+                                            .monospace()
+                                            .color(text_muted()),
+                                    );
+                                }
+
+                                ui.add_space(SPACE_SM);
+                                ui.horizontal(|ui| {
+                                    match &state {
+                                        UpdateState::ReadyToInstall {
+                                            release,
+                                            installer_path,
+                                        } => {
+                                            if secondary_button(
+                                                ui,
+                                                "INSTALL & RESTART",
+                                                Some(status_active()),
+                                            )
+                                            .clicked()
+                                            {
+                                                trigger_install = Some((
+                                                    installer_path.clone(),
+                                                    release.version.clone(),
+                                                ));
+                                            }
+                                        }
+                                        UpdateState::Available(release) => {
+                                            if release.download_url.is_some()
+                                                && cfg!(target_os = "windows")
+                                            {
+                                                let dl_lbl = match release.asset_size {
+                                                    Some(sz) => format!(
+                                                        "DOWNLOAD ({})",
+                                                        format_bytes(sz)
+                                                    ),
+                                                    None => "DOWNLOAD UPDATE".to_string(),
+                                                };
+                                                if primary_button(ui, &dl_lbl).clicked() {
+                                                    trigger_download = Some(release.clone());
+                                                }
+                                            }
+                                            if ghost_button(
+                                                ui,
+                                                &format!("SKIP v{}", release.version),
+                                                None,
+                                            )
+                                            .clicked()
+                                            {
+                                                trigger_skip = Some(release.version.clone());
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ghost_button(ui, "VIEW ON GITHUB", None).clicked() {
+                                                open_url_in_browser(&release.html_url);
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                    }
+                }
+
+                ui.add_space(SPACE_MD);
+                h_hairline(ui, border_subtle());
+                ui.add_space(SPACE_SM);
+
+                // Footer Actions
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled_ui(!state.is_busy(), |ui| {
+                            secondary_button(ui, "↻ CHECK NOW", Some(accent_signal()))
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        trigger_check = true;
+                    }
+                    if ghost_button(ui, "ALL RELEASES", None).clicked() {
+                        open_url_in_browser(GITHUB_RELEASES_PAGE);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ghost_button(ui, "CLOSE", None).clicked() {
+                            close_clicked = true;
+                        }
+                    });
+                });
+            });
+
+        if close_clicked {
+            open = false;
+        }
+
+        if settings_changed {
+            self.config.save();
+        }
+        if trigger_check {
+            self.update_banner_dismissed_ver = None;
+            self.updater.check_for_updates(
+                true,
+                self.config.auto_update.auto_download,
+                self.config.auto_update.skipped_version.clone(),
+            );
+        }
+        if let Some(rel) = trigger_download {
+            self.updater.start_download(rel);
+        }
+        if let Some((path, ver)) = trigger_install {
+            self.install_downloaded_update(ctx, &path, &ver);
+        }
+        if let Some(ver) = trigger_skip {
+            self.config.auto_update.skipped_version = Some(ver.clone());
+            self.config.save();
+            self.update_banner_dismissed_ver = Some(ver.clone());
+            self.show_toast(format!("SKIPPED SONORA v{}", ver), false);
+            open = false;
+        }
+
+        self.show_update_modal = open;
     }
 
     fn import_plugin_json_dialog(&mut self) {
@@ -5949,7 +7557,7 @@ impl AudioPlayerApp {
                                     "Load self-contained plugin folders (manifest.json) for real-time 64-bit DSP graphs, native C-ABI .dll/.so processors, custom lyrics providers, and playback hooks. Bypassed automatically during bit-exact DoP.",
                                 )
                                 .size(12.0)
-                                .color(INK_DIM),
+                                .color(text_secondary()),
                             )
                             .wrap(),
                         );
@@ -5964,24 +7572,24 @@ impl AudioPlayerApp {
                                 stamp_tag(
                                     ui,
                                     &format!("INSTALLED · {}", snap.plugins.len()),
-                                    TEXT_SECONDARY,
+                                    text_secondary(),
                                 );
                                 stamp_tag(
                                     ui,
                                     &format!("ACTIVE DSP · {}", snap.active_dsp_count),
                                     if snap.active_dsp_count > 0 {
-                                        STATUS_ACTIVE
+                                        status_active()
                                     } else {
-                                        TEXT_MUTED
+                                        text_muted()
                                     },
                                 );
                                 stamp_tag(
                                     ui,
                                     &format!("ACTIVE EXT · {}", snap.active_ext_count),
                                     if snap.active_ext_count > 0 {
-                                        STATUS_ACTIVE
+                                        status_active()
                                     } else {
-                                        TEXT_MUTED
+                                        text_muted()
                                     },
                                 );
                             },
@@ -6001,7 +7609,7 @@ impl AudioPlayerApp {
                                 {
                                     do_reload = true;
                                 }
-                                if secondary_button(ui, "+ STUDIO PACK", Some(STATUS_ACTIVE))
+                                if secondary_button(ui, "+ STUDIO PACK", Some(status_active()))
                                     .on_hover_text(
                                         "Install 3 editable example plugins (Tube Warmth, Analog Master Bus, Now-Playing Bridge)",
                                     )
@@ -6031,7 +7639,7 @@ impl AudioPlayerApp {
                         );
 
                         ui.add_space(SPACE_MD);
-                        h_hairline(ui, BORDER_SUBTLE);
+                        h_hairline(ui, border_subtle());
                         ui.add_space(SPACE_MD);
 
                         // Quick Scaffold Row
@@ -6045,6 +7653,8 @@ impl AudioPlayerApp {
                                     let resp = ui.add_sized(
                                         egui::vec2(edit_w, CONTROL_H_COMPACT),
                                         egui::TextEdit::singleline(&mut self.new_plugin_name_buf)
+                                            .vertical_align(egui::Align::Center)
+                                            .margin(egui::Margin::symmetric(8, 5))
                                             .hint_text("e.g. Warm Vinyl EQ"),
                                     );
                                     if resp.lost_focus()
@@ -6059,7 +7669,7 @@ impl AudioPlayerApp {
                                         (PluginKind::Extension, "EXT"),
                                         (PluginKind::Hybrid, "HYBRID"),
                                     ] {
-                                        if toggle_chip(ui, lbl, self.new_plugin_kind == k, SIGNAL)
+                                        if toggle_chip(ui, lbl, self.new_plugin_kind == k, accent_signal())
                                             .clicked()
                                         {
                                             self.new_plugin_kind = k;
@@ -6069,7 +7679,7 @@ impl AudioPlayerApp {
                                     let can_create = !self.new_plugin_name_buf.trim().is_empty();
                                     if ui
                                         .add_enabled_ui(can_create, |ui| {
-                                            secondary_button(ui, "+ CREATE", Some(ACCENT_SIGNAL))
+                                            secondary_button(ui, "+ CREATE", Some(accent_signal()))
                                         })
                                         .inner
                                         .clicked()
@@ -6087,7 +7697,7 @@ impl AudioPlayerApp {
                 // ── 02 / Installed Plugin Rack ──
                 swiss_module(ui, "02", "INSTALLED PLUGINS · SIGNAL INSERT ORDER", |ui| {
                     if snap.plugins.is_empty() {
-                        styled_sub_group(ui).fill(BG_WELL).show(ui, |ui| {
+                        styled_sub_group(ui).fill(bg_well()).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.add(
                                 egui::Label::new(
@@ -6095,7 +7705,7 @@ impl AudioPlayerApp {
                                         "No custom plugins installed yet. Click '+ STUDIO PACK' above for 3 ready-to-use editable plugins, or scaffold a new template.",
                                     )
                                     .size(12.0)
-                                    .color(TEXT_SECONDARY),
+                                    .color(text_secondary()),
                                 )
                                 .wrap(),
                             );
@@ -6105,15 +7715,15 @@ impl AudioPlayerApp {
                         for (idx, plugin) in snap.plugins.iter().enumerate() {
                             let is_err = plugin.error.is_some();
                             let border_col = if is_err {
-                                STATUS_DANGER
+                                status_danger()
                             } else if plugin.enabled {
-                                STATUS_ACTIVE
+                                status_active()
                             } else {
-                                BORDER_SUBTLE
+                                border_subtle()
                             };
 
                             styled_sub_group(ui)
-                                .fill(BG_WELL)
+                                .fill(bg_well())
                                 .stroke(egui::Stroke::new(1.0_f32, border_col))
                                 .inner_margin(egui::Margin::symmetric(14, 12))
                                 .show(ui, |ui| {
@@ -6129,21 +7739,21 @@ impl AudioPlayerApp {
                                                 egui::RichText::new(format!("{:02}", idx + 1))
                                                     .size(10.0)
                                                     .monospace()
-                                                    .color(TEXT_MUTED),
+                                                    .color(text_muted()),
                                             );
                                             ui.label(
                                                 egui::RichText::new(&plugin.name)
                                                     .size(13.5)
                                                     .strong()
-                                                    .color(TEXT_PRIMARY),
+                                                    .color(text_primary()),
                                             );
                                             stamp_tag(
                                                 ui,
                                                 plugin.kind.badge(),
                                                 if plugin.enabled {
-                                                    STATUS_ACTIVE
+                                                    status_active()
                                                 } else {
-                                                    TEXT_SECONDARY
+                                                    text_secondary()
                                                 },
                                             );
                                             if let Some(rt) = plugin.dsp_runtime {
@@ -6151,7 +7761,7 @@ impl AudioPlayerApp {
                                                     DspRuntime::Graph => "GRAPH",
                                                     DspRuntime::Native => "NATIVE",
                                                 };
-                                                stamp_tag(ui, rt_lbl, TEXT_MUTED);
+                                                stamp_tag(ui, rt_lbl, text_muted());
                                             }
                                             ui.label(
                                                 egui::RichText::new(format!(
@@ -6160,7 +7770,7 @@ impl AudioPlayerApp {
                                                 ))
                                                 .size(10.0)
                                                 .monospace()
-                                                .color(TEXT_MUTED),
+                                                .color(text_muted()),
                                             );
                                         },
                                     );
@@ -6171,7 +7781,7 @@ impl AudioPlayerApp {
                                             egui::Label::new(
                                                 egui::RichText::new(&plugin.description)
                                                     .size(11.5)
-                                                    .color(TEXT_SECONDARY),
+                                                    .color(text_secondary()),
                                             )
                                             .wrap(),
                                         );
@@ -6183,7 +7793,7 @@ impl AudioPlayerApp {
                                             egui::RichText::new(&plugin.capabilities_summary)
                                                 .size(9.5)
                                                 .monospace()
-                                                .color(TEXT_MUTED),
+                                                .color(text_muted()),
                                         )
                                         .wrap(),
                                     );
@@ -6195,7 +7805,7 @@ impl AudioPlayerApp {
                                                 egui::RichText::new(format!("ERROR · {}", err))
                                                     .size(10.5)
                                                     .monospace()
-                                                    .color(STATUS_DANGER),
+                                                    .color(status_danger()),
                                             )
                                             .wrap(),
                                         );
@@ -6220,7 +7830,7 @@ impl AudioPlayerApp {
                                                         ui,
                                                         toggle_lbl,
                                                         plugin.enabled,
-                                                        STATUS_ACTIVE,
+                                                        status_active(),
                                                     )
                                                 })
                                                 .inner
@@ -6253,7 +7863,7 @@ impl AudioPlayerApp {
                                             {
                                                 reset_id = Some(plugin.id.clone());
                                             }
-                                            if ghost_button(ui, "REMOVE", Some(STATUS_DANGER))
+                                            if ghost_button(ui, "REMOVE", Some(status_danger()))
                                                 .on_hover_text("Delete plugin folder from disk")
                                                 .clicked()
                                             {
@@ -6265,7 +7875,7 @@ impl AudioPlayerApp {
                                     // Parameter sliders
                                     if !plugin.parameters.is_empty() && !is_err {
                                         ui.add_space(SPACE_SM);
-                                        h_hairline(ui, BORDER_SUBTLE);
+                                        h_hairline(ui, border_subtle());
                                         ui.add_space(SPACE_SM);
                                         for param in &plugin.parameters {
                                             let mut val = param.value;
@@ -6309,9 +7919,9 @@ impl AudioPlayerApp {
                 // ── 03 / Hook Log & Authoring Quick-Spec ──
                 swiss_module(ui, "03", "EXTENSION HOOK LOG & AUTHORING SPEC", |ui| {
                     if !snap.hook_logs.is_empty() {
-                        styled_sub_group(ui).fill(BG_WELL).show(ui, |ui| {
+                        styled_sub_group(ui).fill(bg_well()).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(swiss_kicker("RECENT EXTENSION ACTIVITY", TEXT_MUTED));
+                            ui.label(swiss_kicker("RECENT EXTENSION ACTIVITY", text_muted()));
                             ui.add_space(4.0);
                             for line in snap.hook_logs.iter().rev().take(8) {
                                 ui.add(
@@ -6319,7 +7929,7 @@ impl AudioPlayerApp {
                                         egui::RichText::new(line)
                                             .size(10.0)
                                             .monospace()
-                                            .color(TEXT_SECONDARY),
+                                            .color(text_secondary()),
                                     )
                                     .wrap(),
                                 );
@@ -6344,7 +7954,7 @@ impl AudioPlayerApp {
 
                     if self.show_plugin_author_spec {
                         ui.add_space(SPACE_SM);
-                        styled_sub_group(ui).fill(BG_WELL).show(ui, |ui| {
+                        styled_sub_group(ui).fill(bg_well()).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             let spec_txt = format!(
                                 "PLUGINS DIR: {}\n\n\
@@ -6364,7 +7974,7 @@ impl AudioPlayerApp {
                                     egui::RichText::new(spec_txt)
                                         .size(10.0)
                                         .monospace()
-                                        .color(TEXT_SECONDARY),
+                                        .color(text_secondary()),
                                 )
                                 .wrap(),
                             );
@@ -6466,494 +8076,446 @@ impl AudioPlayerApp {
     }
 
     fn render_bottom_transport(&mut self, ctx: &egui::Context) {
-        let compact = ctx.screen_rect().width() < 920.0;
+        let screen_w = ctx.screen_rect().width();
+        let compact = screen_w < 1040.0;
+        let side_margin: i8 = if screen_w > 1280.0 { 36 } else { 14 };
 
+        // Variant D: Floating Minimal Hardware Command Dock over generous Atelier R1 chassis margins
         egui::TopBottomPanel::bottom("transport_deck")
             .frame(
                 egui::Frame::new()
-                    .fill(BG_PANEL)
-                    .inner_margin(egui::Margin::symmetric(18, 10))
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE)),
+                    .fill(bg_chassis())
+                    .inner_margin(egui::Margin {
+                        left: side_margin,
+                        right: side_margin,
+                        top: 10,
+                        bottom: 14,
+                    })
+                    .stroke(egui::Stroke::NONE),
             )
             .show(ctx, |ui| {
-                // Row 1: Precision Tactile Scrub Rail (>= 24px vertical hit target — P2.2)
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    let pos = if self.seeking {
-                        self.seek_preview
-                    } else {
-                        self.status.position
-                    };
-                    let dur = self.status.duration.max(0.0);
+                let shadow_alpha = if atelier_is_dark() { 110 } else { 22 };
+                egui::Frame::new()
+                    .fill(bg_card())
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .stroke(egui::Stroke::new(1.0_f32, border_strong()))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 4],
+                        blur: 16,
+                        spread: 0,
+                        color: egui::Color32::from_rgba_unmultiplied(12, 12, 10, shadow_alpha),
+                    })
+                    .inner_margin(egui::Margin::symmetric(16, 10))
+                    .show(ui, |ui| {
+                        let dock_h = 38.0_f32;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), dock_h),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
 
-                    ui.add_sized(
-                        egui::vec2(48.0, 24.0),
-                        egui::Label::new(
-                            egui::RichText::new(format_time(pos))
-                                .monospace()
-                                .size(11.0)
-                                .color(TEXT_PRIMARY),
-                        ),
-                    );
-
-                    let rail_w = (ui.available_width() - 58.0).max(120.0);
-                    let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(rail_w, 24.0),
-                        egui::Sense::click_and_drag(),
-                    );
-                    let hovered = resp.hovered();
-                    if hovered || resp.dragged() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-
-                    let frac = if dur > 0.0 {
-                        (pos / dur).clamp(0.0, 1.0) as f32
-                    } else {
-                        0.0
-                    };
-                    let cy = rect.center().y;
-                    let p = ui.painter();
-
-                    // Track background
-                    p.line_segment(
-                        [egui::pos2(rect.left(), cy), egui::pos2(rect.right(), cy)],
-                        egui::Stroke::new(2.0_f32, BORDER_SUBTLE),
-                    );
-                    let head_x = rect.left() + rect.width() * frac;
-                    if frac > 0.0 {
-                        p.line_segment(
-                            [egui::pos2(rect.left(), cy), egui::pos2(head_x, cy)],
-                            egui::Stroke::new(
-                                if hovered || resp.dragged() { 3.0_f32 } else { 2.5_f32 },
-                                ACCENT_SIGNAL,
-                            ),
-                        );
-                    }
-                    // Hover ghost marker & scrub time preview
-                    if let Some(hpos) = resp.hover_pos() {
-                        if dur > 0.0 && !resp.dragged() {
-                            let h_frac =
-                                ((hpos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-                            let hx = rect.left() + rect.width() * h_frac;
-                            p.line_segment(
-                                [egui::pos2(hx, cy - 5.0), egui::pos2(hx, cy + 5.0)],
-                                egui::Stroke::new(1.0_f32, TEXT_MUTED),
-                            );
-                        }
-                    }
-
-                    // Tactile playhead thumb
-                    let thumb_size = if hovered || resp.dragged() {
-                        egui::vec2(6.0, 14.0)
-                    } else {
-                        egui::vec2(4.0, 12.0)
-                    };
-                    p.rect_filled(
-                        egui::Rect::from_center_size(egui::pos2(head_x, cy), thumb_size),
-                        egui::CornerRadius::same(1),
-                        TEXT_PRIMARY,
-                    );
-
-                    if let Some(pointer) = resp.interact_pointer_pos() {
-                        let new_frac =
-                            ((pointer.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
-                        let target_sec = new_frac * dur;
-                        if resp.dragged() {
-                            self.seeking = true;
-                            self.seek_preview = target_sec;
-                        } else if resp.clicked() && dur > 0.0 {
-                            self.lyrics_force_scroll = true;
-                            self.engine.send(AudioCommand::Seek(target_sec));
-                        }
-                    }
-                    if resp.drag_stopped() {
-                        self.seeking = false;
-                        if dur > 0.0 {
-                            self.lyrics_force_scroll = true;
-                            self.engine.send(AudioCommand::Seek(self.seek_preview));
-                        }
-                    }
-
-                    if let Some(hpos) = resp.hover_pos() {
-                        if dur > 0.0 {
-                            let h_frac =
-                                ((hpos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
-                            resp.on_hover_text(format!("Seek to {}", format_time(h_frac * dur)));
-                        }
-                    }
-
-                    ui.add_sized(
-                        egui::vec2(48.0, 24.0),
-                        egui::Label::new(
-                            egui::RichText::new(format_time(dur))
-                                .monospace()
-                                .size(11.0)
-                                .color(TEXT_MUTED),
-                        ),
-                    );
-                });
-
-                ui.add_space(6.0);
-
-                // Row 2: Ergonomic Transport Cluster + Custom 24px Volume Rail + Compact Hardware Readout (P1.1, P2.2)
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-
-                    // Stop moved safely away from between Pause & Next to prevent accidental stops (P2.2)
-                    let stop_tip = self
-                        .config
-                        .hotkeys
-                        .tooltip_with_hotkey("Stop Playback", HotkeyAction::Stop);
-                    if icon_button(
-                        ui,
-                        UiIcon::Stop,
-                        CONTROL_H_STD,
-                        false,
-                        None,
-                        &stop_tip,
-                        "Stop playback",
-                    )
-                    .clicked()
-                    {
-                        self.engine.send(AudioCommand::Stop);
-                    }
-
-                    v_hairline(ui, 20.0);
-
-                    // Shuffle vector icon toggle
-                    let shuf_tip = self
-                        .config
-                        .hotkeys
-                        .tooltip_with_hotkey("Shuffle (Non-Repeating Deck)", HotkeyAction::ToggleShuffle);
-                    if icon_button(
-                        ui,
-                        UiIcon::Shuffle,
-                        CONTROL_H_STD,
-                        self.config.shuffle,
-                        Some(STATUS_ACTIVE),
-                        &shuf_tip,
-                        "Toggle shuffle",
-                    )
-                    .clicked()
-                    {
-                        self.toggle_shuffle(false);
-                    }
-
-                    // Core playback group tightly paired: Prev | Primary Play/Pause | Next (P2.2)
-                    let prev_tip = self
-                        .config
-                        .hotkeys
-                        .tooltip_with_hotkey("Previous Track", HotkeyAction::PrevTrack);
-                    if icon_button(
-                        ui,
-                        UiIcon::Prev,
-                        CONTROL_H_STD,
-                        false,
-                        None,
-                        &prev_tip,
-                        "Previous track",
-                    )
-                    .clicked()
-                    {
-                        self.play_prev();
-                    }
-
-                    let playing = self.status.state == PlaybackState::Playing;
-                    let play_tip = self
-                        .config
-                        .hotkeys
-                        .tooltip_with_hotkey("Play / Pause", HotkeyAction::PlayPause);
-                    if primary_play_button(ui, playing, &play_tip).clicked() {
-                        self.toggle_play_pause();
-                    }
-
-                    let next_tip = self
-                        .config
-                        .hotkeys
-                        .tooltip_with_hotkey("Next Track", HotkeyAction::NextTrack);
-                    if icon_button(
-                        ui,
-                        UiIcon::Next,
-                        CONTROL_H_STD,
-                        false,
-                        None,
-                        &next_tip,
-                        "Next track",
-                    )
-                    .clicked()
-                    {
-                        self.play_next(true);
-                    }
-
-                    // Repeat vector icon toggle (Off / All / One)
-                    let (rep_icon, rep_active, rep_desc) = match self.config.repeat_mode {
-                        RepeatMode::Off => (UiIcon::Repeat, false, "Repeat: Off (click to cycle)"),
-                        RepeatMode::All => (UiIcon::Repeat, true, "Repeat: All Tracks"),
-                        RepeatMode::One => (UiIcon::RepeatOne, true, "Repeat: Single Track"),
-                    };
-                    let rep_tip = self
-                        .config
-                        .hotkeys
-                        .tooltip_with_hotkey(rep_desc, HotkeyAction::CycleRepeat);
-                    if icon_button(
-                        ui,
-                        rep_icon,
-                        CONTROL_H_STD,
-                        rep_active,
-                        Some(STATUS_ACTIVE),
-                        &rep_tip,
-                        rep_desc,
-                    )
-                    .clicked()
-                    {
-                        self.cycle_repeat_mode(false);
-                    }
-
-                    v_hairline(ui, 20.0);
-
-                    // Volume Controls: Vector Mute + Custom >=24px Tactile Volume Slider + Fixed Tabular dB
-                    let vol_icon = if self.muted || self.config.volume <= 0.001 {
-                        UiIcon::VolumeMuted
-                    } else if self.config.volume < 0.45 {
-                        UiIcon::VolumeLow
-                    } else {
-                        UiIcon::VolumeHigh
-                    };
-                    let mute_tip = self
-                        .config
-                        .hotkeys
-                        .tooltip_with_hotkey("Mute / Unmute", HotkeyAction::ToggleMute);
-                    if icon_button(
-                        ui,
-                        vol_icon,
-                        CONTROL_H_STD,
-                        self.muted,
-                        Some(STATUS_DANGER),
-                        &mute_tip,
-                        "Toggle mute",
-                    )
-                    .clicked()
-                    {
-                        self.toggle_mute(false);
-                    }
-
-                    let vol_w = if compact { 82.0 } else { 114.0 };
-                    let vol_enabled = !self.status.is_dop;
-                    let (vrect, vresp) = ui.allocate_exact_size(
-                        egui::vec2(vol_w, 24.0),
-                        if vol_enabled {
-                            egui::Sense::click_and_drag()
-                        } else {
-                            egui::Sense::hover()
-                        },
-                    );
-                    if vol_enabled && (vresp.hovered() || vresp.dragged()) {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    let vcy = vrect.center().y;
-                    let vp = ui.painter();
-                    let vfrac = if self.muted {
-                        0.0
-                    } else {
-                        self.config.volume.clamp(0.0, 1.0)
-                    };
-                    vp.line_segment(
-                        [egui::pos2(vrect.left(), vcy), egui::pos2(vrect.right(), vcy)],
-                        egui::Stroke::new(2.0_f32, BORDER_SUBTLE),
-                    );
-                    let vx = vrect.left() + vrect.width() * vfrac;
-                    if vfrac > 0.0 {
-                        vp.line_segment(
-                            [egui::pos2(vrect.left(), vcy), egui::pos2(vx, vcy)],
-                            egui::Stroke::new(
-                                2.5_f32,
-                                if vol_enabled { TEXT_PRIMARY } else { TEXT_MUTED },
-                            ),
-                        );
-                    }
-                    vp.rect_filled(
-                        egui::Rect::from_center_size(
-                            egui::pos2(vx, vcy),
-                            if vresp.hovered() || vresp.dragged() {
-                                egui::vec2(5.0, 14.0)
-                            } else {
-                                egui::vec2(4.0, 11.0)
-                            },
-                        ),
-                        egui::CornerRadius::same(1),
-                        if vol_enabled { TEXT_PRIMARY } else { TEXT_MUTED },
-                    );
-
-                    if vol_enabled {
-                        let mut vol_changed = false;
-                        if let Some(ptr) = vresp.interact_pointer_pos() {
-                            if vresp.clicked() || vresp.dragged() {
-                                self.config.volume =
-                                    ((ptr.x - vrect.left()) / vrect.width()).clamp(0.0, 1.0);
-                                vol_changed = true;
-                            }
-                        }
-                        if vresp.hovered() {
-                            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-                            if wheel.abs() > 0.5 {
-                                self.config.volume =
-                                    (self.config.volume + wheel.signum() * 0.03).clamp(0.0, 1.0);
-                                vol_changed = true;
-                            }
-                        }
-                        if vol_changed {
-                            self.muted = false;
-                            self.engine.send(AudioCommand::SetMuted(false));
-                            self.engine
-                                .send(AudioCommand::SetVolume(self.config.volume));
-                            self.config.save();
-                        }
-                    }
-
-                    let vol_text = if self.status.is_dop {
-                        "DoP 0.0".to_string()
-                    } else if self.muted || self.config.volume <= 0.001 {
-                        "-∞ dB".to_string()
-                    } else {
-                        let db = 20.0 * self.config.volume.log10();
-                        format!("{:+.1} dB", db)
-                    };
-                    ui.add_sized(
-                        egui::vec2(58.0, CONTROL_H_STD),
-                        egui::Label::new(
-                            egui::RichText::new(vol_text)
-                                .size(10.5)
-                                .monospace()
-                                .color(TEXT_SECONDARY),
-                        ),
-                    );
-
-                    // Compact Auto-Volume vector icon toggle (detailed dB lives once in Center Stage — P1.5)
-                    let av_mode = self.config.auto_volume.mode;
-                    let av_active = av_mode != AutoVolumeMode::Off;
-                    let av_accent = if self.status.auto_volume.peak_limited
-                        || self.status.auto_volume.analyzing
-                    {
-                        STATUS_WARN
-                    } else {
-                        STATUS_ACTIVE
-                    };
-                    let av_base = match av_mode {
-                        AutoVolumeMode::Off => format!(
-                            "Auto Adjust Playback Volume: Off\nClick to cycle Off → Song → Album (Target {:.1} LUFS)",
-                            self.config.auto_volume.target_lufs
-                        ),
-                        _ => {
-                            let av = &self.status.auto_volume;
-                            let detail = if av.bypassed_for_dop {
-                                "Bypassed for DoP".to_string()
-                            } else if av.analyzing {
-                                "Analyzing ITU-R BS.1770-4 loudness…".to_string()
-                            } else if let Some(lufs) = av.measured_lufs {
-                                format!(
-                                    "Measured {:.1} LUFS · Applied {:+.1} dB ({})",
-                                    lufs, av.applied_gain_db, av.source_label
-                                )
-                            } else {
-                                "Ready".to_string()
-                            };
-                            format!(
-                                "Auto Adjust Playback Volume: {}\n{}\nClick to cycle Off → Song → Album",
-                                av_mode.label(),
-                                detail
+                            // Left Cluster: Prev | Vermilion Circular Play/Pause | Next | Stop | Shuffle | Repeat
+                            let prev_tip = self
+                                .config
+                                .hotkeys
+                                .tooltip_with_hotkey("Previous Track", HotkeyAction::PrevTrack);
+                            if icon_button(
+                                ui,
+                                UiIcon::Prev,
+                                CONTROL_H_STD,
+                                false,
+                                None,
+                                &prev_tip,
+                                "Previous track",
                             )
-                        }
-                    };
-                    let av_tip = self
-                        .config
-                        .hotkeys
-                        .tooltip_with_hotkey(&av_base, HotkeyAction::CycleAutoVolume);
-                    if icon_button(
-                        ui,
-                        UiIcon::AutoVolume,
-                        CONTROL_H_STD,
-                        av_active,
-                        Some(av_accent),
-                        &av_tip,
-                        "Cycle Auto Adjust Playback Volume",
-                    )
-                    .clicked()
-                    {
-                        self.cycle_auto_volume_mode();
-                    }
+                            .clicked()
+                            {
+                                self.play_prev();
+                            }
 
-                    // Right-aligned compact hardware output readout (borderless read-only telemetry — P1.4, P1.5)
-                    if !compact && self.status.output_sample_rate > 0 {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            self.render_telemetry_block(ui);
+                            let playing = self.status.state == PlaybackState::Playing;
+                            let play_tip = self
+                                .config
+                                .hotkeys
+                                .tooltip_with_hotkey("Play / Pause", HotkeyAction::PlayPause);
+                            if primary_play_button(ui, playing, &play_tip).clicked() {
+                                self.toggle_play_pause();
+                            }
+
+                            let next_tip = self
+                                .config
+                                .hotkeys
+                                .tooltip_with_hotkey("Next Track", HotkeyAction::NextTrack);
+                            if icon_button(
+                                ui,
+                                UiIcon::Next,
+                                CONTROL_H_STD,
+                                false,
+                                None,
+                                &next_tip,
+                                "Next track",
+                            )
+                            .clicked()
+                            {
+                                self.play_next(true);
+                            }
+
+                            let stop_tip = self
+                                .config
+                                .hotkeys
+                                .tooltip_with_hotkey("Stop Playback", HotkeyAction::Stop);
+                            if icon_button(
+                                ui,
+                                UiIcon::Stop,
+                                CONTROL_H_STD,
+                                false,
+                                None,
+                                &stop_tip,
+                                "Stop playback",
+                            )
+                            .clicked()
+                            {
+                                self.engine.send(AudioCommand::Stop);
+                            }
+
+                            let shuf_tip = self.config.hotkeys.tooltip_with_hotkey(
+                                "Shuffle (Non-Repeating Deck)",
+                                HotkeyAction::ToggleShuffle,
+                            );
+                            if icon_button(
+                                ui,
+                                UiIcon::Shuffle,
+                                CONTROL_H_STD,
+                                self.config.shuffle,
+                                Some(status_warn()),
+                                &shuf_tip,
+                                "Toggle shuffle",
+                            )
+                            .clicked()
+                            {
+                                self.toggle_shuffle(false);
+                            }
+
+                            let (rep_icon, rep_active, rep_accent, rep_desc) =
+                                match self.config.repeat_mode {
+                                    RepeatMode::Off => (
+                                        UiIcon::Repeat,
+                                        false,
+                                        status_warn(),
+                                        "Repeat: Off (click to cycle)",
+                                    ),
+                                    RepeatMode::One => (
+                                        UiIcon::Repeat,
+                                        true,
+                                        status_warn(),
+                                        "Repeat: Loop Track",
+                                    ),
+                                    RepeatMode::Once => (
+                                        UiIcon::RepeatOnce,
+                                        true,
+                                        accent_signal(),
+                                        "Repeat: 1 Time (plays once more, then turns off)",
+                                    ),
+                                };
+                            let rep_tip = self
+                                .config
+                                .hotkeys
+                                .tooltip_with_hotkey(rep_desc, HotkeyAction::CycleRepeat);
+                            if icon_button(
+                                ui,
+                                rep_icon,
+                                CONTROL_H_STD,
+                                rep_active,
+                                Some(rep_accent),
+                                &rep_tip,
+                                rep_desc,
+                            )
+                            .clicked()
+                            {
+                                self.cycle_repeat_mode(false);
+                            }
+
+                            ui.add_space(6.0);
+
+                            // Center: Precision Seek Rail with Vermilion Circular Playhead Pip
+                            let pos = if self.seeking {
+                                self.seek_preview
+                            } else {
+                                self.status.position
+                            };
+                            let dur = self.status.duration.max(0.0);
+
+                            ui.add_sized(
+                                egui::vec2(42.0, CONTROL_H_STD),
+                                egui::Label::new(
+                                    egui::RichText::new(format_time(pos))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(text_primary()),
+                                ),
+                            );
+
+                            let right_reserve = if compact { 250.0 } else { 340.0 };
+                            let rail_w = (ui.available_width() - right_reserve).max(90.0);
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(rail_w, 26.0),
+                                egui::Sense::click_and_drag(),
+                            );
+                            let hovered = resp.hovered();
+                            if hovered || resp.dragged() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+
+                            let frac = if dur > 0.0 {
+                                (pos / dur).clamp(0.0, 1.0) as f32
+                            } else {
+                                0.0
+                            };
+                            let cy = rect.center().y;
+                            let p = ui.painter();
+
+                            p.line_segment(
+                                [egui::pos2(rect.left(), cy), egui::pos2(rect.right(), cy)],
+                                egui::Stroke::new(2.5_f32, border_subtle()),
+                            );
+                            let head_x = rect.left() + rect.width() * frac;
+                            if frac > 0.0 {
+                                p.line_segment(
+                                    [egui::pos2(rect.left(), cy), egui::pos2(head_x, cy)],
+                                    egui::Stroke::new(2.5_f32, text_primary()),
+                                );
+                            }
+                            if let Some(hpos) = resp.hover_pos() {
+                                if dur > 0.0 && !resp.dragged() {
+                                    let h_frac =
+                                        ((hpos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                                    let hx = rect.left() + rect.width() * h_frac;
+                                    p.line_segment(
+                                        [egui::pos2(hx, cy - 5.0), egui::pos2(hx, cy + 5.0)],
+                                        egui::Stroke::new(1.0_f32, text_muted()),
+                                    );
+                                }
+                            }
+                            let pip_r = if hovered || resp.dragged() { 6.5 } else { 5.5 };
+                            p.circle_filled(egui::pos2(head_x, cy), pip_r, accent_signal());
+
+                            if let Some(pointer) = resp.interact_pointer_pos() {
+                                let new_frac =
+                                    ((pointer.x - rect.left()) / rect.width()).clamp(0.0, 1.0)
+                                        as f64;
+                                let target_sec = new_frac * dur;
+                                if resp.dragged() {
+                                    self.seeking = true;
+                                    self.seek_preview = target_sec;
+                                } else if resp.clicked() && dur > 0.0 {
+                                    self.lyrics_force_scroll = true;
+                                    self.engine.send(AudioCommand::Seek(target_sec));
+                                }
+                            }
+                            if resp.drag_stopped() {
+                                self.seeking = false;
+                                if dur > 0.0 {
+                                    self.lyrics_force_scroll = true;
+                                    self.engine.send(AudioCommand::Seek(self.seek_preview));
+                                }
+                            }
+                            if let Some(hpos) = resp.hover_pos() {
+                                if dur > 0.0 {
+                                    let h_frac =
+                                        ((hpos.x - rect.left()) / rect.width()).clamp(0.0, 1.0)
+                                            as f64;
+                                    resp.on_hover_text(format!(
+                                        "Seek to {}",
+                                        format_time(h_frac * dur)
+                                    ));
+                                }
+                            }
+
+                            ui.add_sized(
+                                egui::vec2(42.0, CONTROL_H_STD),
+                                egui::Label::new(
+                                    egui::RichText::new(format_time(dur))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(text_secondary()),
+                                ),
+                            );
+
+                            ui.add_space(6.0);
+
+                            // Right Cluster: Mute | Linear Volume Slider | dB | Auto-Vol | DSP Pill
+                            let vol_icon = if self.muted || self.config.volume <= 0.001 {
+                                UiIcon::VolumeMuted
+                            } else if self.config.volume < 0.45 {
+                                UiIcon::VolumeLow
+                            } else {
+                                UiIcon::VolumeHigh
+                            };
+                            let mute_tip = self
+                                .config
+                                .hotkeys
+                                .tooltip_with_hotkey("Mute / Unmute", HotkeyAction::ToggleMute);
+                            if icon_button(
+                                ui,
+                                vol_icon,
+                                CONTROL_H_STD,
+                                self.muted,
+                                Some(status_danger()),
+                                &mute_tip,
+                                "Toggle mute",
+                            )
+                            .clicked()
+                            {
+                                self.toggle_mute(false);
+                            }
+
+                            let vol_w = if compact { 68.0 } else { 88.0 };
+                            let vol_enabled = !self.status.is_dop;
+                            let (vrect, vresp) = ui.allocate_exact_size(
+                                egui::vec2(vol_w, 24.0),
+                                if vol_enabled {
+                                    egui::Sense::click_and_drag()
+                                } else {
+                                    egui::Sense::hover()
+                                },
+                            );
+                            if vol_enabled && (vresp.hovered() || vresp.dragged()) {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            let vcy = vrect.center().y;
+                            let vp = ui.painter();
+                            let vfrac = if self.muted {
+                                0.0
+                            } else {
+                                self.config.volume.clamp(0.0, 1.0)
+                            };
+                            vp.line_segment(
+                                [egui::pos2(vrect.left(), vcy), egui::pos2(vrect.right(), vcy)],
+                                egui::Stroke::new(2.0_f32, border_subtle()),
+                            );
+                            let vx = vrect.left() + vrect.width() * vfrac;
+                            if vfrac > 0.0 {
+                                vp.line_segment(
+                                    [egui::pos2(vrect.left(), vcy), egui::pos2(vx, vcy)],
+                                    egui::Stroke::new(
+                                        2.0_f32,
+                                        if vol_enabled { text_primary() } else { text_muted() },
+                                    ),
+                                );
+                            }
+                            vp.circle_filled(
+                                egui::pos2(vx, vcy),
+                                if vresp.hovered() || vresp.dragged() { 5.5 } else { 4.5 },
+                                if vol_enabled { text_primary() } else { text_muted() },
+                            );
+
+                            if vol_enabled {
+                                let mut vol_changed = false;
+                                if let Some(ptr) = vresp.interact_pointer_pos() {
+                                    if vresp.clicked() || vresp.dragged() {
+                                        self.config.volume = ((ptr.x - vrect.left())
+                                            / vrect.width())
+                                        .clamp(0.0, 1.0);
+                                        vol_changed = true;
+                                    }
+                                }
+                                if vresp.hovered() {
+                                    let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+                                    if wheel.abs() > 0.5 {
+                                        self.config.volume = (self.config.volume
+                                            + wheel.signum() * 0.03)
+                                            .clamp(0.0, 1.0);
+                                        vol_changed = true;
+                                    }
+                                }
+                                if vol_changed {
+                                    self.muted = false;
+                                    self.engine.send(AudioCommand::SetMuted(false));
+                                    self.engine
+                                        .send(AudioCommand::SetVolume(self.config.volume));
+                                    self.config.save();
+                                }
+                            }
+
+                            let vol_text = if self.status.is_dop {
+                                "DoP 0.0".to_string()
+                            } else if self.muted || self.config.volume <= 0.001 {
+                                "-∞ dB".to_string()
+                            } else {
+                                let db = 20.0 * self.config.volume.log10();
+                                format!("{:+.1} dB", db)
+                            };
+                            ui.add_sized(
+                                egui::vec2(54.0, CONTROL_H_STD),
+                                egui::Label::new(
+                                    egui::RichText::new(vol_text)
+                                        .size(10.5)
+                                        .monospace()
+                                        .color(text_primary()),
+                                ),
+                            );
+
+                            // Compact DSP ON / BIT-PERFECT Pill (click opens Upsampler tab)
+                            let dsp_active = self.config.upsample_mode != UpsampleMode::Bypass
+                                || self.config.eq.enabled
+                                || self.config.auto_volume.mode != AutoVolumeMode::Off
+                                || !self
+                                    .plugin_registry
+                                    .active_dsp_names(&self.config.plugins)
+                                    .is_empty();
+                            let dsp_lbl = if self.status.is_dop {
+                                "DoP 1.1"
+                            } else if dsp_active {
+                                "DSP ON"
+                            } else {
+                                "DIRECT"
+                            };
+                            if !compact {
+                                let pill = egui::Frame::new()
+                                    .fill(bg_chassis())
+                                    .corner_radius(egui::CornerRadius::same(6))
+                                    .stroke(egui::Stroke::new(1.0_f32, border_strong()))
+                                    .inner_margin(egui::Margin::symmetric(9, 6));
+                                let resp = pill
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().interact_size.y = 20.0;
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            let (dr, _) = ui.allocate_exact_size(
+                                                egui::vec2(7.0, 7.0),
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().circle_filled(
+                                                dr.center(),
+                                                3.2,
+                                                if dsp_active || self.status.is_dop {
+                                                    status_active()
+                                                } else {
+                                                    text_muted()
+                                                },
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(dsp_lbl)
+                                                    .size(10.0)
+                                                    .monospace()
+                                                    .strong()
+                                                    .color(text_primary()),
+                                            );
+                                        });
+                                    })
+                                    .response
+                                    .interact(egui::Sense::click())
+                                    .on_hover_text("Open Audio Engine & Upsampler");
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if resp.clicked() {
+                                    self.active_tab = CenterTab::UpsamplerDsd;
+                                }
+                            }
                         });
-                    }
-                });
-
-                if compact && self.status.output_sample_rate > 0 {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        self.render_telemetry_block(ui);
                     });
-                }
             });
-    }
-
-    fn render_telemetry_block(&self, ui: &mut egui::Ui) {
-        let ch_str = if self.status.source_channels != self.status.output_channels {
-            format!(
-                "{}→{}CH",
-                self.status.source_channels, self.status.output_channels
-            )
-        } else {
-            format!("{}CH", self.status.output_channels)
-        };
-        let tele = format!(
-            "OUT {} · {} · {}",
-            format_rate(self.status.output_sample_rate),
-            self.status.output_format_label,
-            ch_str
-        );
-        let tip = if self.status.rate_clamped {
-            format!(
-                "Output DAC: {}\nDriver: {}\nClamped to {} (Target {} exceeds DAC limit)",
-                self.status.output_device_name,
-                self.status.output_backend_label,
-                format_rate(self.status.output_sample_rate),
-                format_rate(self.status.desired_sample_rate)
-            )
-        } else {
-            format!(
-                "Output DAC: {}\nDriver: {}",
-                self.status.output_device_name, self.status.output_backend_label
-            )
-        };
-        let led_col = if self.status.rate_clamped {
-            STATUS_WARN
-        } else if self.status.state == PlaybackState::Playing {
-            ACCENT_SIGNAL
-        } else {
-            TEXT_MUTED
-        };
-        let text_col = if self.status.rate_clamped {
-            STATUS_WARN
-        } else {
-            TEXT_SECONDARY
-        };
-        let galley = ui
-            .painter()
-            .layout_no_wrap(tele, egui::FontId::monospace(10.5), text_col);
-        let pill_w = 10.0 + 6.0 + 7.0 + galley.size().x + 10.0;
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(pill_w, 24.0), egui::Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(rect, egui::CornerRadius::same(RADIUS_CONTROL), BG_WELL);
-        p.circle_filled(egui::pos2(rect.left() + 13.0, rect.center().y), 3.0, led_col);
-        p.galley(
-            egui::pos2(rect.left() + 23.0, rect.center().y - galley.size().y * 0.5),
-            galley,
-            text_col,
-        );
-        resp.on_hover_text(tip);
     }
 
     // ── Precision Painted Instruments (P2.4) ─────────────────────────────────
@@ -6963,16 +8525,19 @@ impl AudioPlayerApp {
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
         let p = ui.painter_at(rect);
 
-        p.rect_filled(rect, egui::CornerRadius::same(RADIUS_CONTROL), BG_WELL);
+        let grid_col = border_subtle();
+        let axis_col = text_muted();
+
+        p.rect_filled(rect, egui::CornerRadius::same(RADIUS_PANEL), bg_well());
         p.rect_stroke(
             rect,
-            egui::CornerRadius::same(RADIUS_CONTROL),
-            egui::Stroke::new(1.0_f32, BORDER_SUBTLE),
+            egui::CornerRadius::same(RADIUS_PANEL),
+            egui::Stroke::new(1.0_f32, border_subtle()),
             egui::StrokeKind::Inside,
         );
 
         let left_gutter = 36.0_f32;
-        let top_pad = 22.0_f32;
+        let top_pad = 20.0_f32;
         let bot_pad = 18.0_f32;
         let right_pad = 10.0_f32;
         let plot = egui::Rect::from_min_max(
@@ -6981,18 +8546,15 @@ impl AudioPlayerApp {
         );
         let max_h = plot.height().max(12.0);
 
-        // Explicit dBFS unit label positioned cleanly above the 0 dBFS tick with clear separation (P2.4)
+        // Calibrated dBFS axis + horizontal grid
         p.text(
             egui::pos2(plot.left() - 5.0, rect.top() + 4.0),
             egui::Align2::RIGHT_TOP,
             "dBFS",
             egui::FontId::monospace(8.5),
-            TEXT_MUTED,
+            axis_col,
         );
-
-        // Uniform 12 dB steps across exact calibrated 0 .. -60 dBFS range (P2.4)
-        let db_ticks: [i32; 6] = [0, -12, -24, -36, -48, -60];
-        let grid_col = egui::Color32::from_rgb(28, 28, 35);
+        let db_ticks: [i32; 4] = [0, -20, -40, -60];
         for (i, &db) in db_ticks.iter().enumerate() {
             let frac = i as f32 / (db_ticks.len() - 1) as f32;
             let y = plot.top() + frac * max_h;
@@ -7005,14 +8567,11 @@ impl AudioPlayerApp {
                 egui::Align2::RIGHT_CENTER,
                 format!("{}", db),
                 egui::FontId::monospace(8.5),
-                TEXT_MUTED,
+                axis_col,
             );
         }
 
         let bar_slot = (plot.width() / SPECTRUM_BANDS as f32).max(2.0);
-        let bar_w = (bar_slot * 0.64).max(2.0);
-
-        // Detect hovered frequency band for precision cursor readout
         let hovered_band = resp.hover_pos().and_then(|pos| {
             if plot.contains(pos) {
                 let idx = ((pos.x - plot.left()) / bar_slot).floor() as isize;
@@ -7026,56 +8585,46 @@ impl AudioPlayerApp {
             }
         });
 
-        for i in 0..SPECTRUM_BANDS {
-            let val = self.spectrum.bands[i].clamp(0.0, 1.0);
+        // Ink Curve spectrum trace with subtle vermilion fill wash & peak-hold ticks
+        let mut pts = Vec::with_capacity(SPECTRUM_BANDS);
+        for (i, &band_val) in self.spectrum.bands.iter().enumerate() {
+            let x = plot.left() + plot.width() * (i as f32 / (SPECTRUM_BANDS - 1) as f32);
+            let y = plot.bottom() - band_val.clamp(0.0, 1.0) * max_h;
+            pts.push(egui::pos2(x, y));
+        }
+        let wash = egui::Color32::from_rgba_unmultiplied(
+            accent_signal().r(),
+            accent_signal().g(),
+            accent_signal().b(),
+            if atelier_is_dark() { 54 } else { 38 },
+        );
+        for seg in pts.windows(2) {
+            let a = seg[0];
+            let b = seg[1];
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    a,
+                    b,
+                    egui::pos2(b.x, plot.bottom()),
+                    egui::pos2(a.x, plot.bottom()),
+                ],
+                wash,
+                egui::Stroke::NONE,
+            ));
+        }
+        p.add(egui::Shape::line(
+            pts,
+            egui::Stroke::new(1.8_f32, text_primary()),
+        ));
+        for i in (0..SPECTRUM_BANDS).step_by(2) {
             let pk = self.spectrum.peaks[i].clamp(0.0, 1.0);
-            let x0 = plot.left() + i as f32 * bar_slot + (bar_slot - bar_w) * 0.5;
-            let bar_h = val * max_h;
-            let y_top = plot.bottom() - bar_h;
-            let is_hov = hovered_band == Some(i);
-
-            if is_hov {
+            if pk > 0.02 {
+                let x = plot.left() + plot.width() * (i as f32 / (SPECTRUM_BANDS - 1) as f32);
+                let py = (plot.bottom() - pk * max_h).clamp(plot.top(), plot.bottom());
                 p.rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(plot.left() + i as f32 * bar_slot, plot.top()),
-                        egui::pos2(plot.left() + (i + 1) as f32 * bar_slot, plot.bottom()),
-                    ),
+                    egui::Rect::from_center_size(egui::pos2(x, py), egui::vec2(3.5, 2.0)),
                     egui::CornerRadius::ZERO,
-                    egui::Color32::from_rgba_unmultiplied(242, 239, 233, 12),
-                );
-            }
-
-            let col = if val > 0.80 {
-                ACCENT_SIGNAL
-            } else if val > 0.50 {
-                TEXT_PRIMARY
-            } else {
-                TEXT_SECONDARY
-            };
-            let draw_col = if is_hov { ACCENT_SIGNAL } else { col };
-
-            if bar_h > 1.0 {
-                p.rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(x0, y_top),
-                        egui::pos2(x0 + bar_w, plot.bottom()),
-                    ),
-                    egui::CornerRadius::same(1),
-                    draw_col,
-                );
-            }
-
-            // Falling peak-hold cap
-            if pk > 0.015 {
-                let pk_y = (plot.bottom() - pk * max_h).clamp(plot.top(), plot.bottom() - 1.0);
-                let cap_col = if pk > 0.88 {
-                    STATUS_WARN
-                } else {
-                    ACCENT_SIGNAL
-                };
-                p.line_segment(
-                    [egui::pos2(x0, pk_y), egui::pos2(x0 + bar_w, pk_y)],
-                    egui::Stroke::new(1.5_f32, cap_col),
+                    accent_signal(),
                 );
             }
         }
@@ -7091,17 +8640,17 @@ impl AudioPlayerApp {
         ];
         for (hz, lbl) in freq_ticks {
             let frac = self.spectrum.freq_to_norm(hz);
-            let tx = (plot.left() + plot.width() * frac).clamp(plot.left() + 14.0, plot.right() - 18.0);
+            let tx =
+                (plot.left() + plot.width() * frac).clamp(plot.left() + 14.0, plot.right() - 18.0);
             p.text(
                 egui::pos2(tx, rect.bottom() - 4.0),
                 egui::Align2::CENTER_BOTTOM,
                 lbl,
                 egui::FontId::monospace(8.5),
-                TEXT_MUTED,
+                axis_col,
             );
         }
 
-        // Optional interactive hover readout (Hz · dBFS · Peak) in top-right corner (P2.4)
         if let Some(band) = hovered_band {
             let hz = self.spectrum.band_center_hz(band);
             let hz_str = if hz >= 1000.0 {
@@ -7117,7 +8666,7 @@ impl AudioPlayerApp {
                 egui::Align2::RIGHT_TOP,
                 readout,
                 egui::FontId::monospace(9.0),
-                TEXT_PRIMARY,
+                text_primary(),
             );
         }
     }
@@ -7147,18 +8696,18 @@ impl AudioPlayerApp {
                             .size(10.0)
                             .monospace()
                             .strong()
-                            .color(TEXT_SECONDARY),
+                            .color(text_secondary()),
                     ),
                 );
                 let meter_w = (ui.available_width() - 62.0).max(80.0);
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(meter_w, 10.0), egui::Sense::hover());
                 let p = ui.painter_at(rect);
-                p.rect_filled(rect, egui::CornerRadius::same(2), BG_WELL);
+                p.rect_filled(rect, egui::CornerRadius::same(2), bg_well());
                 p.rect_stroke(
                     rect,
                     egui::CornerRadius::same(2),
-                    egui::Stroke::new(1.0_f32, BORDER_SUBTLE),
+                    egui::Stroke::new(1.0_f32, border_subtle()),
                     egui::StrokeKind::Inside,
                 );
 
@@ -7168,11 +8717,11 @@ impl AudioPlayerApp {
 
                 if peak_norm > 0.005 {
                     let col = if peak_norm > 0.94 {
-                        STATUS_DANGER
+                        status_danger()
                     } else if peak_norm > 0.78 {
-                        STATUS_WARN
+                        status_warn()
                     } else {
-                        TEXT_SECONDARY
+                        text_secondary()
                     };
                     p.rect_filled(
                         egui::Rect::from_min_max(
@@ -7197,7 +8746,7 @@ impl AudioPlayerApp {
                             ),
                         ),
                         egui::CornerRadius::same(1),
-                        STATUS_ACTIVE,
+                        status_active(),
                     );
                 }
 
@@ -7208,7 +8757,7 @@ impl AudioPlayerApp {
                             egui::pos2(hx, rect.top() + 1.0),
                             egui::pos2(hx, rect.bottom() - 1.0),
                         ],
-                        egui::Stroke::new(2.0_f32, TEXT_PRIMARY),
+                        egui::Stroke::new(2.0_f32, text_primary()),
                     );
                 }
 
@@ -7223,7 +8772,7 @@ impl AudioPlayerApp {
                         })
                         .size(10.0)
                         .monospace()
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                     ),
                 );
             });
@@ -7271,8 +8820,8 @@ impl AudioPlayerApp {
             .fixed_size(egui::vec2(modal_w, modal_h))
             .frame(
                 egui::Frame::new()
-                    .fill(BG_CARD)
-                    .stroke(egui::Stroke::new(1.0_f32, BORDER_STRONG))
+                    .fill(bg_card())
+                    .stroke(egui::Stroke::new(1.0_f32, border_strong()))
                     .corner_radius(egui::CornerRadius::same(RADIUS_PANEL))
                     .inner_margin(egui::Margin::same(18)),
             )
@@ -7283,21 +8832,21 @@ impl AudioPlayerApp {
                     let (led, _) =
                         ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
                     ui.painter()
-                        .rect_filled(led, egui::CornerRadius::same(2), SIGNAL);
+                        .rect_filled(led, egui::CornerRadius::same(2), accent_signal());
                     ui.label(
                         egui::RichText::new("HOTKEYS & SHORTCUTS")
                             .size(13.5)
                             .strong()
-                            .color(INK),
+                            .color(text_primary()),
                     );
 
                     // Live Global Engine Status Stamp
                     let total_conflicts =
                         status.failed_actions.len() + status.failed_media_keys.len();
                     let (pill_txt, pill_col) = if !status.supported {
-                        ("IN-APP ONLY".to_string(), INK_MUTE)
+                        ("IN-APP ONLY".to_string(), text_muted())
                     } else if status.suspended {
-                        ("RECORDING · PAUSED".to_string(), BRASS)
+                        ("RECORDING · PAUSED".to_string(), status_warn())
                     } else if total_conflicts > 0 {
                         (
                             format!(
@@ -7305,7 +8854,7 @@ impl AudioPlayerApp {
                                 status.registered_actions.len() + status.active_media_keys,
                                 total_conflicts
                             ),
-                            ALERT,
+                            status_danger(),
                         )
                     } else if self.config.hotkeys.global_enabled
                         || self.config.hotkeys.media_keys_enabled
@@ -7315,10 +8864,10 @@ impl AudioPlayerApp {
                                 "GLOBAL: {} ACTIVE",
                                 status.registered_actions.len() + status.active_media_keys
                             ),
-                            MINT,
+                            status_active(),
                         )
                     } else {
-                        ("GLOBAL: OFF".to_string(), INK_MUTE)
+                        ("GLOBAL: OFF".to_string(), text_muted())
                     };
                     stamp_tag(ui, &pill_txt, pill_col);
 
@@ -7339,7 +8888,7 @@ impl AudioPlayerApp {
                 });
 
                 ui.add_space(SPACE_SM);
-                h_hairline(ui, RULE);
+                h_hairline(ui, border_subtle());
                 ui.add_space(SPACE_SM);
 
                 // ── Global Hotkeys & Hardware Media Keys Settings Strip ──
@@ -7352,7 +8901,7 @@ impl AudioPlayerApp {
                                 &mut self.config.hotkeys.global_enabled,
                                 egui::RichText::new("Global System-Wide Hotkeys")
                                     .size(11.5)
-                                    .color(INK),
+                                    .color(text_primary()),
                             )
                             .on_hover_text(
                                 "Control Sonora while minimized or using other apps/games",
@@ -7367,7 +8916,7 @@ impl AudioPlayerApp {
                                 &mut self.config.hotkeys.media_keys_enabled,
                                 egui::RichText::new("Hardware Media Keys (Play · Next · Prev · Stop)")
                                     .size(11.5)
-                                    .color(INK),
+                                    .color(text_primary()),
                             )
                             .on_hover_text(
                                 "Bind keyboard & headset dedicated media keys system-wide",
@@ -7382,7 +8931,7 @@ impl AudioPlayerApp {
                                 &mut self.config.hotkeys.show_toast_on_hotkey,
                                 egui::RichText::new("Toast Feedback")
                                     .size(11.5)
-                                    .color(INK_DIM),
+                                    .color(text_secondary()),
                             )
                             .on_hover_text("Show status notification when toggling modes via hotkey")
                             .changed()
@@ -7398,7 +8947,7 @@ impl AudioPlayerApp {
                                 "System-wide global hotkeys are active on Windows builds; in-app shortcuts work everywhere.",
                             )
                             .size(10.5)
-                            .color(INK_MUTE),
+                            .color(text_muted()),
                         );
                     } else if !status.failed_actions.is_empty()
                         || !status.failed_media_keys.is_empty()
@@ -7419,7 +8968,7 @@ impl AudioPlayerApp {
                             ))
                             .size(10.0)
                             .monospace()
-                            .color(ALERT),
+                            .color(status_danger()),
                         );
                     }
                 });
@@ -7428,8 +8977,8 @@ impl AudioPlayerApp {
                 if let Some((rec_action, rec_scope)) = recording {
                     ui.add_space(SPACE_SM);
                     egui::Frame::new()
-                        .fill(WELL)
-                        .stroke(egui::Stroke::new(1.0_f32, SIGNAL))
+                        .fill(bg_well())
+                        .stroke(egui::Stroke::new(1.0_f32, accent_signal()))
                         .corner_radius(egui::CornerRadius::same(4))
                         .inner_margin(egui::Margin::symmetric(12, 8))
                         .show(ui, |ui| {
@@ -7448,7 +8997,7 @@ impl AudioPlayerApp {
                                     .size(11.0)
                                     .monospace()
                                     .strong()
-                                    .color(SIGNAL),
+                                    .color(accent_signal()),
                                 );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
@@ -7469,19 +9018,19 @@ impl AudioPlayerApp {
                                     },
                                 )
                                 .size(10.5)
-                                .color(INK_DIM),
+                                .color(text_secondary()),
                             );
                             if rec_scope == HotkeyScope::Global {
                                 ui.add_space(SPACE_XS);
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(swiss_kicker("OR PICK MEDIA KEY:", INK_MUTE));
+                                    ui.label(swiss_kicker("OR PICK MEDIA KEY:", text_muted()));
                                     for code in [
                                         HotkeyCode::MediaPlayPause,
                                         HotkeyCode::MediaNextTrack,
                                         HotkeyCode::MediaPrevTrack,
                                         HotkeyCode::MediaStop,
                                     ] {
-                                        if ghost_button(ui, code.label(), Some(BRASS)).clicked() {
+                                        if ghost_button(ui, code.label(), Some(status_warn())).clicked() {
                                             quick_media = Some((rec_action, rec_scope, code));
                                         }
                                     }
@@ -7500,26 +9049,26 @@ impl AudioPlayerApp {
                         egui::vec2(col_action_w, 16.0),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            ui.label(swiss_kicker("ACTION", INK_MUTE));
+                            ui.label(swiss_kicker("ACTION", text_muted()));
                         },
                     );
                     ui.allocate_ui_with_layout(
                         egui::vec2(162.0, 16.0),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            ui.label(swiss_kicker("IN-APP SHORTCUT", INK_MUTE));
+                            ui.label(swiss_kicker("IN-APP SHORTCUT", text_muted()));
                         },
                     );
                     ui.allocate_ui_with_layout(
                         egui::vec2(196.0, 16.0),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            ui.label(swiss_kicker("GLOBAL (SYSTEM-WIDE)", INK_MUTE));
+                            ui.label(swiss_kicker("GLOBAL (SYSTEM-WIDE)", text_muted()));
                         },
                     );
                 });
                 ui.add_space(SPACE_XS);
-                h_hairline(ui, RULE);
+                h_hairline(ui, border_subtle());
 
                 // ── Scrollable Categorized Keymap Rows ──
                 let scroll_h = (ui.available_height() - 46.0).max(160.0);
@@ -7536,9 +9085,9 @@ impl AudioPlayerApp {
                                         .size(10.0)
                                         .monospace()
                                         .strong()
-                                        .color(SIGNAL),
+                                        .color(accent_signal()),
                                 );
-                                ui.label(swiss_kicker(cat.title(), INK_DIM));
+                                ui.label(swiss_kicker(cat.title(), text_secondary()));
                             });
                             ui.add_space(SPACE_XS);
 
@@ -7561,7 +9110,7 @@ impl AudioPlayerApp {
                                                 egui::Label::new(
                                                     egui::RichText::new(action.label())
                                                         .size(12.0)
-                                                        .color(INK),
+                                                        .color(text_primary()),
                                                 )
                                                 .truncate(),
                                             );
@@ -7623,15 +9172,15 @@ impl AudioPlayerApp {
                                                     .unwrap_or_else(|| "—".to_string())
                                             };
                                             let glob_accent = if rec_global {
-                                                Some(SIGNAL)
+                                                Some(accent_signal())
                                             } else if !self.config.hotkeys.global_enabled
                                                 || !status.supported
                                             {
                                                 None
                                             } else if status.is_action_failed(action) {
-                                                Some(ALERT)
+                                                Some(status_danger())
                                             } else if status.is_action_registered(action) {
-                                                Some(MINT)
+                                                Some(status_active())
                                             } else {
                                                 None
                                             };
@@ -7672,13 +9221,13 @@ impl AudioPlayerApp {
                                         },
                                     );
                                 });
-                                h_hairline(ui, egui::Color32::from_rgb(24, 24, 30));
+                                h_hairline(ui, border_subtle());
                             }
                         }
                     });
 
                 ui.add_space(SPACE_SM);
-                h_hairline(ui, RULE);
+                h_hairline(ui, border_subtle());
                 ui.add_space(SPACE_SM);
 
                 // ── Footer ──
@@ -7688,7 +9237,7 @@ impl AudioPlayerApp {
                             "Click any keycap to rebind · Green accent = registered globally with OS",
                         )
                         .size(10.5)
-                        .color(INK_MUTE),
+                        .color(text_muted()),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if primary_button(ui, "DONE").clicked() {
@@ -7796,56 +9345,106 @@ fn install_editorial_fonts(ctx: &egui::Context) {
 }
 
 fn apply_swiss_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = BG_PANEL;
-    visuals.window_fill = BG_PANEL;
-    visuals.extreme_bg_color = BG_WELL;
-    visuals.faint_bg_color = BG_CARD;
+    let mut visuals = if atelier_is_dark() {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    visuals.panel_fill = bg_panel();
+    visuals.window_fill = bg_card();
+    visuals.extreme_bg_color = bg_well();
+    visuals.faint_bg_color = bg_card();
     visuals.window_shadow = egui::epaint::Shadow::NONE;
     visuals.popup_shadow = egui::epaint::Shadow::NONE;
-    visuals.window_stroke = egui::Stroke::new(1.0_f32, BORDER_STRONG);
+    visuals.window_stroke = egui::Stroke::new(1.0_f32, border_strong());
     visuals.window_corner_radius = egui::CornerRadius::same(RADIUS_PANEL);
 
-    visuals.widgets.noninteractive.bg_fill = BG_PANEL;
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.noninteractive.bg_fill = bg_panel();
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, border_subtle());
     visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
-    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT_SECONDARY);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, text_secondary());
 
-    visuals.widgets.inactive.bg_fill = BG_CONTROL;
-    visuals.widgets.inactive.weak_bg_fill = BG_CONTROL;
-    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.inactive.bg_fill = bg_control();
+    visuals.widgets.inactive.weak_bg_fill = bg_control();
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, border_subtle());
     visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
-    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, text_primary());
 
-    visuals.widgets.hovered.bg_fill = BG_CONTROL_HOVER;
-    visuals.widgets.hovered.weak_bg_fill = BG_CONTROL_HOVER;
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, BORDER_STRONG);
+    visuals.widgets.hovered.bg_fill = bg_control_hover();
+    visuals.widgets.hovered.weak_bg_fill = bg_control_hover();
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, border_strong());
     visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
-    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, text_primary());
 
-    visuals.widgets.open.bg_fill = BG_CONTROL_HOVER;
-    visuals.widgets.open.weak_bg_fill = BG_CONTROL_HOVER;
-    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, BORDER_STRONG);
+    visuals.widgets.open.bg_fill = bg_control_hover();
+    visuals.widgets.open.weak_bg_fill = bg_control_hover();
+    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, border_strong());
     visuals.widgets.open.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
-    visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0_f32, text_primary());
 
-    visuals.widgets.active.bg_fill = BG_CONTROL_HOVER;
-    visuals.widgets.active.weak_bg_fill = BG_CONTROL_HOVER;
-    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5_f32, ACCENT_SIGNAL);
+    visuals.widgets.active.bg_fill = bg_control_hover();
+    visuals.widgets.active.weak_bg_fill = bg_control_hover();
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5_f32, accent_signal());
     visuals.widgets.active.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
-    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, text_primary());
 
-    visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(240, 90, 40, 56);
-    visuals.selection.stroke = egui::Stroke::new(1.5_f32, ACCENT_SIGNAL);
-    visuals.override_text_color = Some(TEXT_PRIMARY);
+    visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(228, 82, 36, 48);
+    visuals.selection.stroke = egui::Stroke::new(1.5_f32, accent_signal());
+    visuals.override_text_color = Some(text_primary());
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(SPACE_SM, SPACE_SM);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.interact_size.y = CONTROL_H_COMPACT;
-    style.visuals.text_cursor.stroke = egui::Stroke::new(1.5_f32, ACCENT_SIGNAL);
+    style.visuals.text_cursor.stroke = egui::Stroke::new(1.5_f32, accent_signal());
     ctx.set_style(style);
+}
+
+#[cfg(target_os = "windows")]
+fn detect_system_dark_mode(ctx: &egui::Context) -> bool {
+    const HKEY_CURRENT_USER: isize = -2147483647; // 0x80000001
+    const RRF_RT_REG_DWORD: u32 = 0x00000010;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            lp_sub_key: *const u16,
+            lp_value: *const u16,
+            dw_flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut u32,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+    let subkey: Vec<u16> =
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+            .encode_utf16()
+            .collect();
+    let val_name: Vec<u16> = "AppsUseLightTheme\0".encode_utf16().collect();
+    let mut data: u32 = 1;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            val_name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            &mut data,
+            &mut size,
+        )
+    };
+    if status == 0 {
+        data == 0
+    } else {
+        ctx.system_theme() == Some(egui::Theme::Dark)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn detect_system_dark_mode(ctx: &egui::Context) -> bool {
+    ctx.system_theme() == Some(egui::Theme::Dark)
 }
 
 // ── Unified Vector Icon Set (Consistent 1.5px Stroke Geometry) ───────────────
@@ -7859,11 +9458,10 @@ enum UiIcon {
     Next,
     Shuffle,
     Repeat,
-    RepeatOne,
+    RepeatOnce,
     VolumeHigh,
     VolumeLow,
     VolumeMuted,
-    AutoVolume,
     Search,
     Close,
     Refresh,
@@ -7964,11 +9562,11 @@ fn paint_ui_icon(painter: &egui::Painter, rect: egui::Rect, icon: UiIcon, color:
             painter.line_segment([egui::pos2(r - ah, b - ah), egui::pos2(r, b)], stroke);
             painter.line_segment([egui::pos2(r - ah, b + ah), egui::pos2(r, b)], stroke);
         }
-        UiIcon::Repeat | UiIcon::RepeatOne => {
+        UiIcon::Repeat | UiIcon::RepeatOnce => {
             let l = c.x - s * 0.82;
             let r = c.x + s * 0.82;
-            let t = c.y - s * 0.54;
-            let b = c.y + s * 0.54;
+            let t = c.y - s * 0.56;
+            let b = c.y + s * 0.56;
             let ah = s * 0.28;
             // Top segment pointing right
             painter.line_segment([egui::pos2(l, t + s * 0.35), egui::pos2(l, t)], stroke);
@@ -7980,7 +9578,7 @@ fn paint_ui_icon(painter: &egui::Painter, rect: egui::Rect, icon: UiIcon, color:
             painter.line_segment([egui::pos2(r, b), egui::pos2(l, b)], stroke);
             painter.line_segment([egui::pos2(l + ah, b - ah), egui::pos2(l, b)], stroke);
             painter.line_segment([egui::pos2(l + ah, b + ah), egui::pos2(l, b)], stroke);
-            if matches!(icon, UiIcon::RepeatOne) {
+            if matches!(icon, UiIcon::RepeatOnce) {
                 painter.text(
                     egui::pos2(c.x, c.y + 0.5),
                     egui::Align2::CENTER_CENTER,
@@ -8023,29 +9621,6 @@ fn paint_ui_icon(painter: &egui::Painter, rect: egui::Rect, icon: UiIcon, color:
                     painter.line_segment([egui::pos2(x2 + s * 0.16, c.y), egui::pos2(x2, c.y + s * 0.62)], stroke);
                 }
                 _ => {}
-            }
-        }
-        UiIcon::AutoVolume => {
-            // 3 cleanly spaced studio loudness bars beneath a separated target ceiling reference line
-            let y_ref = (c.y - s * 0.68).round() + 0.5;
-            let y_base = (c.y + s * 0.72).round();
-            painter.line_segment(
-                [egui::pos2(c.x - s * 0.80, y_ref), egui::pos2(c.x + s * 0.80, y_ref)],
-                egui::Stroke::new(1.25_f32, color.linear_multiply(0.75)),
-            );
-            let bar_w = 2.0_f32;
-            let pitch = (s * 0.56).max(4.0);
-            for (i, frac) in [-1.0_f32, 0.0, 1.0].into_iter().zip([0.52_f32, 0.86, 0.66]) {
-                let bx = (c.x + i * pitch).round();
-                let top = y_base - (y_base - (y_ref + 2.5)).max(3.0) * frac;
-                painter.rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(bx - bar_w * 0.5, top),
-                        egui::pos2(bx + bar_w * 0.5, y_base),
-                    ),
-                    egui::CornerRadius::same(1),
-                    color,
-                );
             }
         }
         UiIcon::Search => {
@@ -8151,32 +9726,32 @@ fn icon_button(
 
     let hovered = resp.hovered();
     let focused = resp.has_focus();
-    let active_col = accent.unwrap_or(STATUS_ACTIVE);
+    let active_col = accent.unwrap_or(status_active());
 
     let bg = if resp.is_pointer_button_down_on() {
-        BG_WELL
+        bg_well()
     } else if active {
-        blend_tint(if hovered { BG_CONTROL_HOVER } else { BG_CONTROL }, active_col, 0.12)
+        blend_tint(if hovered { bg_control_hover() } else { bg_control() }, active_col, 0.12)
     } else if hovered {
-        BG_CONTROL_HOVER
+        bg_control_hover()
     } else {
-        BG_CONTROL
+        bg_control()
     };
     let border = if focused {
-        ACCENT_SIGNAL
+        accent_signal()
     } else if active {
         active_col.linear_multiply(0.85)
     } else if hovered {
-        BORDER_STRONG
+        border_strong()
     } else {
-        BORDER_SUBTLE
+        border_subtle()
     };
     let fg = if active {
         active_col
     } else if hovered {
-        TEXT_PRIMARY
+        text_primary()
     } else {
-        TEXT_SECONDARY
+        text_secondary()
     };
 
     let p = ui.painter();
@@ -8196,50 +9771,34 @@ fn icon_button(
     resp.on_hover_text(tooltip)
 }
 
-/// Strictly the ONE primary vermilion solid CTA in Sonora: Play / Pause transport control.
+/// Atelier R1 Braun signature circular vermilion Play / Pause control.
 fn primary_play_button(ui: &mut egui::Ui, playing: bool, tooltip: &str) -> egui::Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(96.0, CONTROL_H_STD), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), egui::Sense::click());
     let label = if playing { "PAUSE" } else { "PLAY" };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
 
     let hovered = resp.hovered();
     let focused = resp.has_focus();
     let fill = if resp.is_pointer_button_down_on() {
-        ACCENT_SIGNAL.linear_multiply(0.88)
+        accent_signal().linear_multiply(0.88)
     } else if hovered {
-        ACCENT_SIGNAL_HOVER
+        accent_signal_hover()
     } else {
-        ACCENT_SIGNAL
+        accent_signal()
     };
-    let border = if focused { TEXT_PRIMARY } else { fill };
 
     let p = ui.painter();
-    p.rect(
-        rect,
-        egui::CornerRadius::same(RADIUS_CONTROL),
-        fill,
-        egui::Stroke::new(if focused { 1.5_f32 } else { 1.0_f32 }, border),
-        egui::StrokeKind::Inside,
-    );
+    p.circle_filled(rect.center(), 18.0, fill);
+    if focused {
+        p.circle_stroke(rect.center(), 18.5, egui::Stroke::new(1.5_f32, text_primary()));
+    }
 
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 24.0, rect.center().y),
-        egui::vec2(12.0, 12.0),
-    );
+    let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(13.0, 13.0));
     paint_ui_icon(
         p,
         icon_rect,
         if playing { UiIcon::Pause } else { UiIcon::Play },
-        BG_CHASSIS,
-    );
-
-    p.text(
-        egui::pos2(rect.left() + 38.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::monospace(11.0),
-        BG_CHASSIS,
+        egui::Color32::WHITE,
     );
 
     if hovered {
@@ -8249,43 +9808,76 @@ fn primary_play_button(ui: &mut egui::Ui, playing: bool, tooltip: &str) -> egui:
 }
 
 /// Paint GPU-interpolated vertical fade masks over top/bottom edges of a scroll region.
+/// Extends solid opaque caps across `clip_rect_margin` so scrolled content never peeks out
+/// past `scroll_out.inner_rect`.
 fn paint_vertical_fade_mask(
-    painter: &egui::Painter,
+    ui: &egui::Ui,
     rect: egui::Rect,
     bg: egui::Color32,
     top_fade_h: f32,
     bottom_fade_h: f32,
 ) {
-    let opaque = egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 255);
-    let clear = egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 0);
+    let painter = ui.painter();
+    let overshoot = ui.visuals().clip_rect_margin.max(0.0) + 2.0;
+    let x0 = rect.left() - overshoot;
+    let x1 = rect.right() + overshoot;
+    if x1 - x0 <= 0.5 || rect.height() <= 0.5 {
+        return;
+    }
 
-    let paint_grad = |r: egui::Rect, c_top: egui::Color32, c_bot: egui::Color32| {
-        if r.height() <= 0.5 || r.width() <= 0.5 {
+    // Exact sRGB premultiplied alpha so `Src + Dst * (1 - a) == bg` over `bg` in both Light & Dark modes
+    let rgba = |alpha: u8| {
+        let a = alpha as u16;
+        egui::Color32::from_rgba_premultiplied(
+            ((bg.r() as u16 * a + 127) / 255) as u8,
+            ((bg.g() as u16 * a + 127) / 255) as u8,
+            ((bg.b() as u16 * a + 127) / 255) as u8,
+            alpha,
+        )
+    };
+    let opaque = rgba(255);
+
+    // Smooth 4-stop quadratic ease-in gradient strip (from `y_clear` alpha=0 to `y_opaque` alpha=255)
+    let paint_smooth_fade = |y_clear: f32, y_opaque: f32| {
+        if (y_opaque - y_clear).abs() <= 0.5 {
             return;
         }
-        let mut mesh = egui::epaint::Mesh::default();
+        const STOPS: [(f32, u8); 4] = [(0.0, 0), (0.35, 31), (0.70, 125), (1.0, 255)];
         let uv = egui::epaint::WHITE_UV;
-        mesh.vertices.push(egui::epaint::Vertex { pos: r.left_top(), uv, color: c_top });
-        mesh.vertices.push(egui::epaint::Vertex { pos: r.right_top(), uv, color: c_top });
-        mesh.vertices.push(egui::epaint::Vertex { pos: r.right_bottom(), uv, color: c_bot });
-        mesh.vertices.push(egui::epaint::Vertex { pos: r.left_bottom(), uv, color: c_bot });
-        mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        let mut mesh = egui::epaint::Mesh::default();
+        for &(t, a) in &STOPS {
+            let y = y_clear + (y_opaque - y_clear) * t;
+            let c = rgba(a);
+            mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x0, y), uv, color: c });
+            mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x1, y), uv, color: c });
+        }
+        for seg in 0..(STOPS.len() as u32 - 1) {
+            let i0 = seg * 2;
+            let i1 = i0 + 1;
+            let i2 = i0 + 2;
+            let i3 = i0 + 3;
+            mesh.indices.extend_from_slice(&[i0, i1, i3, i0, i3, i2]);
+        }
         painter.add(egui::Shape::mesh(mesh));
     };
 
     if top_fade_h > 0.5 {
-        let top_r = egui::Rect::from_min_max(
-            rect.left_top(),
-            egui::pos2(rect.right(), (rect.top() + top_fade_h).min(rect.bottom())),
+        let cap_r = egui::Rect::from_min_max(
+            egui::pos2(x0, rect.top() - overshoot),
+            egui::pos2(x1, rect.top()),
         );
-        paint_grad(top_r, opaque, clear);
+        painter.rect_filled(cap_r, egui::CornerRadius::ZERO, opaque);
+        let y_clear = (rect.top() + top_fade_h).min(rect.bottom());
+        paint_smooth_fade(y_clear, rect.top());
     }
     if bottom_fade_h > 0.5 {
-        let bot_r = egui::Rect::from_min_max(
-            egui::pos2(rect.left(), (rect.bottom() - bottom_fade_h).max(rect.top())),
-            rect.right_bottom(),
+        let y_clear = (rect.bottom() - bottom_fade_h).max(rect.top());
+        paint_smooth_fade(y_clear, rect.bottom());
+        let cap_r = egui::Rect::from_min_max(
+            egui::pos2(x0, rect.bottom()),
+            egui::pos2(x1, rect.bottom() + overshoot),
         );
-        paint_grad(bot_r, clear, opaque);
+        painter.rect_filled(cap_r, egui::CornerRadius::ZERO, opaque);
     }
 }
 
@@ -8324,7 +9916,7 @@ fn extract_cover_ambient_tint(rgba: &[u8]) -> egui::Color32 {
             (b_sum / w_sum).clamp(40.0, 240.0) as u8,
         )
     } else {
-        ACCENT_SIGNAL
+        accent_signal()
     }
 }
 
@@ -8509,8 +10101,8 @@ fn swiss_kicker(text: &str, color: egui::Color32) -> egui::RichText {
 /// Primary elevated module card: BG_CARD, 1px hairline border, 6px panel radius.
 fn styled_group(ui: &egui::Ui) -> egui::Frame {
     egui::Frame::group(ui.style())
-        .fill(BG_CARD)
-        .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .fill(bg_card())
+        .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
         .corner_radius(egui::CornerRadius::same(RADIUS_PANEL))
         .inner_margin(egui::Margin::symmetric(16, 12))
 }
@@ -8518,8 +10110,8 @@ fn styled_group(ui: &egui::Ui) -> egui::Frame {
 /// Nested recessed control/instrument well: BG_WELL, 1px hairline border, 6px panel radius.
 fn styled_sub_group(ui: &egui::Ui) -> egui::Frame {
     egui::Frame::group(ui.style())
-        .fill(BG_WELL)
-        .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .fill(bg_well())
+        .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
         .corner_radius(egui::CornerRadius::same(RADIUS_PANEL))
         .inner_margin(egui::Margin::symmetric(12, 10))
 }
@@ -8539,18 +10131,18 @@ fn swiss_module(
                     .size(10.0)
                     .monospace()
                     .strong()
-                    .color(ACCENT_SIGNAL),
+                    .color(accent_signal()),
             );
             ui.label(
                 egui::RichText::new("/")
                     .size(10.0)
                     .monospace()
-                    .color(TEXT_MUTED),
+                    .color(text_muted()),
             );
-            ui.label(swiss_kicker(title, TEXT_SECONDARY));
+            ui.label(swiss_kicker(title, text_secondary()));
         });
         ui.add_space(6.0);
-        h_hairline(ui, BORDER_SUBTLE);
+        h_hairline(ui, border_subtle());
         ui.add_space(10.0);
         add_body(ui);
     });
@@ -8589,7 +10181,7 @@ fn settings_row(
         ui.vertical(|ui| {
             ui.set_width(full_w);
             ui.spacing_mut().item_spacing.y = 6.0;
-            ui.label(swiss_kicker(label, INK_MUTE));
+            ui.label(swiss_kicker(label, text_muted()));
             add_body(ui);
         });
     } else {
@@ -8599,7 +10191,9 @@ fn settings_row(
                 egui::vec2(label_w, CONTROL_H_COMPACT),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    ui.label(swiss_kicker(label, INK_MUTE));
+                    ui.set_min_width(label_w);
+                    ui.set_max_width(label_w);
+                    ui.label(swiss_kicker(label, text_muted()));
                 },
             );
             let right_w = ui.available_width().max(80.0);
@@ -8612,34 +10206,41 @@ fn settings_row(
     }
 }
 
-/// Top/bottom scroll fade masks matching `BG_CHASSIS` when ScrollArea overflows.
+/// Top/bottom scroll fade masks with proportional ramp matching `bg` when ScrollArea overflows.
+fn apply_scroll_fade_masks_with_bg<R>(
+    ui: &egui::Ui,
+    scroll_out: &egui::scroll_area::ScrollAreaOutput<R>,
+    bg: egui::Color32,
+    max_top_fade: f32,
+    max_bot_fade: f32,
+) {
+    let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+    let rem_top = scroll_out.state.offset.y.max(0.0);
+    let rem_bot = (max_scroll - scroll_out.state.offset.y).max(0.0);
+    let top_fade = if rem_top > 1.0 {
+        (rem_top / 20.0).clamp(0.25, 1.0) * max_top_fade
+    } else {
+        0.0
+    };
+    let bot_fade = if rem_bot > 1.0 {
+        (rem_bot / 20.0).clamp(0.25, 1.0) * max_bot_fade
+    } else {
+        0.0
+    };
+    paint_vertical_fade_mask(ui, scroll_out.inner_rect, bg, top_fade, bot_fade);
+}
+
+/// Top/bottom scroll fade masks matching `bg_chassis()` when ScrollArea overflows.
 fn apply_scroll_fade_masks<R>(
     ui: &egui::Ui,
     scroll_out: &egui::scroll_area::ScrollAreaOutput<R>,
 ) {
-    let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
-    let top_fade = if scroll_out.state.offset.y > 4.0 {
-        16.0
-    } else {
-        0.0
-    };
-    let bot_fade = if max_scroll - scroll_out.state.offset.y > 4.0 {
-        20.0
-    } else {
-        0.0
-    };
-    paint_vertical_fade_mask(
-        ui.painter(),
-        scroll_out.inner_rect,
-        BG_CHASSIS,
-        top_fade,
-        bot_fade,
-    );
+    apply_scroll_fade_masks_with_bg(ui, scroll_out, bg_chassis(), 18.0, 26.0);
 }
 
 /// Confirm / commit action button (used only inside dialogs/forms; Play/Pause is the sole solid orange CTA).
 fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    secondary_button(ui, text, Some(ACCENT_SIGNAL))
+    secondary_button(ui, text, Some(accent_signal()))
 }
 
 /// Unified dark outlined secondary button: BG_CONTROL fill, 1px hairline, 3px radius, 28px height.
@@ -8648,8 +10249,8 @@ fn secondary_button(
     text: &str,
     accent: Option<egui::Color32>,
 ) -> egui::Response {
-    let fg = accent.unwrap_or(TEXT_PRIMARY);
-    let border = accent.map(|c| c.linear_multiply(0.8)).unwrap_or(BORDER_SUBTLE);
+    let fg = accent.unwrap_or(text_primary());
+    let border = accent.map(|c| c.linear_multiply(0.8)).unwrap_or(border_subtle());
     let resp = ui.add(
         egui::Button::new(
             egui::RichText::new(text)
@@ -8659,7 +10260,7 @@ fn secondary_button(
                 .color(fg),
         )
         .min_size(egui::vec2(0.0, CONTROL_H_COMPACT))
-        .fill(BG_CONTROL)
+        .fill(bg_control())
         .stroke(egui::Stroke::new(1.0_f32, border))
         .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL)),
     );
@@ -8676,9 +10277,9 @@ fn dsp_quick_button(
     dot_accent: Option<egui::Color32>,
 ) -> egui::Response {
     let fg = if dot_accent.is_some() {
-        TEXT_PRIMARY
+        text_primary()
     } else {
-        TEXT_SECONDARY
+        text_secondary()
     };
     let galley = ui
         .painter()
@@ -8692,14 +10293,14 @@ fn dsp_quick_button(
     let hovered = resp.hovered();
     let focused = resp.has_focus();
     let bg = if resp.is_pointer_button_down_on() {
-        BG_WELL
+        bg_well()
     } else if hovered {
-        BG_CONTROL_HOVER
+        bg_control_hover()
     } else {
-        BG_CONTROL
+        bg_control()
     };
     let border = if focused {
-        ACCENT_SIGNAL
+        accent_signal()
     } else if let Some(col) = dot_accent {
         if hovered {
             col
@@ -8707,9 +10308,9 @@ fn dsp_quick_button(
             col.linear_multiply(0.55)
         }
     } else if hovered {
-        BORDER_STRONG
+        border_strong()
     } else {
-        BORDER_SUBTLE
+        border_subtle()
     };
 
     let p = ui.painter();
@@ -8729,7 +10330,7 @@ fn dsp_quick_button(
             rect.center().y - galley.size().y * 0.5,
         ),
         galley,
-        if hovered { TEXT_PRIMARY } else { fg },
+        if hovered { text_primary() } else { fg },
     );
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -8743,12 +10344,12 @@ fn ghost_button(
     text: &str,
     accent: Option<egui::Color32>,
 ) -> egui::Response {
-    let fg = accent.unwrap_or(TEXT_SECONDARY);
-    let border = accent.map(|c| c.linear_multiply(0.7)).unwrap_or(BORDER_SUBTLE);
+    let fg = accent.unwrap_or(text_secondary());
+    let border = accent.map(|c| c.linear_multiply(0.7)).unwrap_or(border_subtle());
     let resp = ui.add(
         egui::Button::new(egui::RichText::new(text).size(10.5).monospace().color(fg))
             .min_size(egui::vec2(0.0, CONTROL_H_COMPACT))
-            .fill(BG_CONTROL)
+            .fill(bg_control())
             .stroke(egui::Stroke::new(1.0_f32, border))
             .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL)),
     );
@@ -8758,29 +10359,27 @@ fn ghost_button(
     resp
 }
 
-/// Segmented / underlined navigation tab with strong contrast and crisp 2px active indicator.
+/// Atelier R1 minimal architectural text navigation tab with crisp 2px active underline.
 fn nav_tab_button(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
-    let fg = if active { TEXT_PRIMARY } else { TEXT_SECONDARY };
-    let fill = if active { BG_CONTROL } else { egui::Color32::TRANSPARENT };
-    let mut rt = egui::RichText::new(label).size(10.5).monospace().color(fg);
+    let fg = if active { text_primary() } else { text_secondary() };
+    let mut rt = egui::RichText::new(label).size(13.0).color(fg);
     if active {
         rt = rt.strong();
     }
     let resp = ui.add(
         egui::Button::new(rt)
             .min_size(egui::vec2(0.0, CONTROL_H_COMPACT))
-            .fill(fill)
-            .stroke(egui::Stroke::NONE)
-            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL)),
+            .fill(egui::Color32::TRANSPARENT)
+            .stroke(egui::Stroke::NONE),
     );
     if active {
         let r = resp.rect;
         ui.painter().line_segment(
             [
-                egui::pos2(r.left() + 6.0, r.bottom() - 1.0),
-                egui::pos2(r.right() - 6.0, r.bottom() - 1.0),
+                egui::pos2(r.left() + 4.0, r.bottom() - 1.0),
+                egui::pos2(r.right() - 4.0, r.bottom() - 1.0),
             ],
-            egui::Stroke::new(2.0_f32, ACCENT_SIGNAL),
+            egui::Stroke::new(2.0_f32, text_primary()),
         );
     }
     if resp.hovered() {
@@ -8797,9 +10396,9 @@ fn toggle_chip(
     accent: egui::Color32,
 ) -> egui::Response {
     let (fg, fill, border) = if selected {
-        (TEXT_PRIMARY, blend_tint(BG_CONTROL_HOVER, accent, 0.12), accent)
+        (text_primary(), blend_tint(bg_control_hover(), accent, 0.12), accent)
     } else {
-        (TEXT_SECONDARY, BG_CONTROL, BORDER_SUBTLE)
+        (text_secondary(), bg_control(), border_subtle())
     };
     let mut rt = egui::RichText::new(text).size(10.5).monospace().color(fg);
     if selected {
@@ -8821,7 +10420,7 @@ fn toggle_chip(
 /// Borderless / recessed read-only telemetry stamp — visually distinct from interactive buttons.
 fn stamp_tag(ui: &mut egui::Ui, text: &str, fg: egui::Color32) {
     egui::Frame::new()
-        .fill(BG_WELL)
+        .fill(bg_well())
         .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
         .stroke(egui::Stroke::NONE)
         .inner_margin(egui::Margin::symmetric(7, 3))
@@ -8855,7 +10454,7 @@ fn v_hairline(ui: &mut egui::Ui, height: f32) {
             egui::pos2(rect.center().x, rect.top()),
             egui::pos2(rect.center().x, rect.bottom()),
         ],
-        egui::Stroke::new(1.0_f32, RULE),
+        egui::Stroke::new(1.0_f32, border_subtle()),
     );
 }
 
@@ -8869,11 +10468,11 @@ fn paint_vertical_vu(
 ) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, egui::CornerRadius::same(3), WELL);
+    p.rect_filled(rect, egui::CornerRadius::same(3), bg_well());
     p.rect_stroke(
         rect,
         egui::CornerRadius::same(3),
-        egui::Stroke::new(1.0_f32, RULE),
+        egui::Stroke::new(1.0_f32, border_subtle()),
         egui::StrokeKind::Inside,
     );
 
@@ -8884,11 +10483,11 @@ fn paint_vertical_vu(
 
     if peak_n > 0.005 {
         let col = if peak_n > 0.92 {
-            ALERT
+            status_danger()
         } else if peak_n > 0.75 {
-            SIGNAL
+            accent_signal()
         } else {
-            BRASS
+            status_warn()
         };
         let top = rect.bottom() - 1.0 - inner_h * peak_n;
         p.rect_filled(
@@ -8909,7 +10508,7 @@ fn paint_vertical_vu(
                 egui::pos2(rect.right() - 5.0, rect.bottom() - 1.0),
             ),
             egui::CornerRadius::same(1),
-            MINT,
+            status_active(),
         );
     }
 
@@ -8920,7 +10519,7 @@ fn paint_vertical_vu(
                 egui::pos2(rect.left() + 2.0, y),
                 egui::pos2(rect.right() - 2.0, y),
             ],
-            egui::Stroke::new(2.0_f32, INK),
+            egui::Stroke::new(2.0_f32, text_primary()),
         );
     }
 }
@@ -8972,29 +10571,29 @@ fn hotkey_cap_button(
     accent: Option<egui::Color32>,
 ) -> egui::Response {
     let fg = if recording {
-        SIGNAL
+        accent_signal()
     } else if let Some(col) = accent {
         col
     } else if bound {
-        INK
+        text_primary()
     } else {
-        INK_MUTE
+        text_muted()
     };
     let bg = if recording {
-        egui::Color32::from_rgb(32, 18, 13)
+        blend_tint(bg_card(), accent_signal(), 0.14)
     } else if bound {
-        WELL
+        bg_well()
     } else {
-        SURFACE_ALT
+        bg_control()
     };
     let border = if recording {
-        SIGNAL
+        accent_signal()
     } else if let Some(col) = accent {
         col.linear_multiply(0.75)
     } else if bound {
-        RULE_STRONG
+        border_strong()
     } else {
-        RULE
+        border_subtle()
     };
     ui.add_sized(
         egui::vec2(width, 24.0),
@@ -9054,6 +10653,106 @@ fn is_allowed_while_typing(combo: HotkeyCombo) -> bool {
         }
     }
     true
+}
+
+/// Analytical RBJ biquad magnitude squared |H(e^{jw})|^2 evaluated at `eval_hz`.
+fn eval_biquad_mag_sq(
+    ft: EqFilterType,
+    fs: f64,
+    center_hz: f64,
+    q: f64,
+    gain_db: f64,
+    eval_hz: f64,
+) -> f64 {
+    if center_hz >= fs * 0.48 {
+        return 1.0;
+    }
+    let w0 = 2.0 * std::f64::consts::PI * center_hz / fs;
+    let cw = w0.cos();
+    let sw = w0.sin();
+    let q_clamped = q.clamp(0.1, 18.0);
+    let alpha = sw / (2.0 * q_clamped);
+    let a = 10.0_f64.powf(gain_db.clamp(-24.0, 24.0) / 40.0);
+
+    let (b0, b1, b2, a0, a1, a2) = match ft {
+        EqFilterType::Peak => {
+            if gain_db.abs() < 0.01 {
+                return 1.0;
+            }
+            (
+                1.0 + alpha * a,
+                -2.0 * cw,
+                1.0 - alpha * a,
+                1.0 + alpha / a,
+                -2.0 * cw,
+                1.0 - alpha / a,
+            )
+        }
+        EqFilterType::LowShelf => {
+            if gain_db.abs() < 0.01 {
+                return 1.0;
+            }
+            let tsa = 2.0 * a.sqrt() * alpha;
+            (
+                a * ((a + 1.0) - (a - 1.0) * cw + tsa),
+                2.0 * a * ((a - 1.0) - (a + 1.0) * cw),
+                a * ((a + 1.0) - (a - 1.0) * cw - tsa),
+                (a + 1.0) + (a - 1.0) * cw + tsa,
+                -2.0 * ((a - 1.0) + (a + 1.0) * cw),
+                (a + 1.0) + (a - 1.0) * cw - tsa,
+            )
+        }
+        EqFilterType::HighShelf => {
+            if gain_db.abs() < 0.01 {
+                return 1.0;
+            }
+            let tsa = 2.0 * a.sqrt() * alpha;
+            (
+                a * ((a + 1.0) + (a - 1.0) * cw + tsa),
+                -2.0 * a * ((a - 1.0) + (a + 1.0) * cw),
+                a * ((a + 1.0) + (a - 1.0) * cw - tsa),
+                (a + 1.0) - (a - 1.0) * cw + tsa,
+                2.0 * ((a - 1.0) - (a + 1.0) * cw),
+                (a + 1.0) - (a - 1.0) * cw - tsa,
+            )
+        }
+        EqFilterType::LowPass => (
+            (1.0 - cw) * 0.5,
+            1.0 - cw,
+            (1.0 - cw) * 0.5,
+            1.0 + alpha,
+            -2.0 * cw,
+            1.0 - alpha,
+        ),
+        EqFilterType::HighPass => (
+            (1.0 + cw) * 0.5,
+            -(1.0 + cw),
+            (1.0 + cw) * 0.5,
+            1.0 + alpha,
+            -2.0 * cw,
+            1.0 - alpha,
+        ),
+        EqFilterType::BandPass => (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cw, 1.0 - alpha),
+        EqFilterType::Notch => (1.0, -2.0 * cw, 1.0, 1.0 + alpha, -2.0 * cw, 1.0 - alpha),
+    };
+
+    let inv_a0 = 1.0 / a0.max(1e-12);
+    let nb0 = b0 * inv_a0;
+    let nb1 = b1 * inv_a0;
+    let nb2 = b2 * inv_a0;
+    let na1 = a1 * inv_a0;
+    let na2 = a2 * inv_a0;
+
+    let w = 2.0 * std::f64::consts::PI * eval_hz / fs;
+    let c1 = w.cos();
+    let s1 = w.sin();
+    let c2 = (2.0 * w).cos();
+    let s2 = (2.0 * w).sin();
+    let nr = nb0 + nb1 * c1 + nb2 * c2;
+    let ni = -(nb1 * s1 + nb2 * s2);
+    let dr = 1.0 + na1 * c1 + na2 * c2;
+    let di = -(na1 * s1 + na2 * s2);
+    (nr * nr + ni * ni) / (dr * dr + di * di).max(1e-24)
 }
 
 #[cfg(test)]

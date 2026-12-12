@@ -349,7 +349,7 @@ mod desktop {
         Seek(f64),
         SetVolume(f32),
         SetMuted(bool),
-        UpdateConfig(AppConfig),
+        UpdateConfig(Box<AppConfig>),
         SetChannelMuteSolo(ChannelMuteSolo),
         SetAutoVolumeAnalyzing(AutoVolumeMode),
         SetAutoVolume {
@@ -1333,7 +1333,7 @@ fn handle_command(
                 || config.dsd != new_cfg.dsd
                 || config.multichannel.downmix_mode != new_cfg.multichannel.downmix_mode;
 
-            *config = new_cfg;
+            *config = *new_cfg;
             ctrl.soft_clip.store(config.soft_clip, Ordering::Relaxed);
             if config.auto_volume.mode == AutoVolumeMode::Off {
                 ctrl.auto_gain_bits

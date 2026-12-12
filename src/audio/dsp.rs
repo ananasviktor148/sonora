@@ -7,7 +7,8 @@ use rubato::{
 
 use crate::audio::ringbuf::VISUALIZER_FFT_SIZE;
 use crate::config::{
-    DownmixMode, EqSettings, FilterRolloff, MultiChannelSettings, ResamplerQuality, EQ_FREQUENCIES,
+    DownmixMode, EqChannelTarget, EqFilterType, EqSettings, FilterRolloff, MultiChannelSettings,
+    ResamplerQuality, EQ_FREQUENCIES,
 };
 
 // ── 1. High-Precision Streaming Upsampler / Resampler (64-bit float internal) ──
@@ -267,6 +268,96 @@ impl Biquad {
         self.a2 = a2 / a0;
     }
 
+    fn set_low_pass(&mut self, fs: f64, freq: f64, q: f64) {
+        if freq >= fs * 0.48 {
+            self.set_identity();
+            return;
+        }
+        let w0 = 2.0 * PI * freq / fs;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q.max(0.1));
+        let b0 = (1.0 - cos_w0) * 0.5;
+        let b1 = 1.0 - cos_w0;
+        let b2 = (1.0 - cos_w0) * 0.5;
+        let a0 = 1.0 + alpha;
+        let a1 = -2.0 * cos_w0;
+        let a2 = 1.0 - alpha;
+        self.b0 = b0 / a0;
+        self.b1 = b1 / a0;
+        self.b2 = b2 / a0;
+        self.a1 = a1 / a0;
+        self.a2 = a2 / a0;
+    }
+
+    fn set_high_pass(&mut self, fs: f64, freq: f64, q: f64) {
+        if freq <= 5.0 || freq >= fs * 0.48 {
+            self.set_identity();
+            return;
+        }
+        let w0 = 2.0 * PI * freq / fs;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q.max(0.1));
+        let b0 = (1.0 + cos_w0) * 0.5;
+        let b1 = -(1.0 + cos_w0);
+        let b2 = (1.0 + cos_w0) * 0.5;
+        let a0 = 1.0 + alpha;
+        let a1 = -2.0 * cos_w0;
+        let a2 = 1.0 - alpha;
+        self.b0 = b0 / a0;
+        self.b1 = b1 / a0;
+        self.b2 = b2 / a0;
+        self.a1 = a1 / a0;
+        self.a2 = a2 / a0;
+    }
+
+    fn set_band_pass(&mut self, fs: f64, freq: f64, q: f64) {
+        if freq >= fs * 0.48 {
+            self.set_identity();
+            return;
+        }
+        let w0 = 2.0 * PI * freq / fs;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q.max(0.1));
+        let a0 = 1.0 + alpha;
+        self.b0 = alpha / a0;
+        self.b1 = 0.0;
+        self.b2 = -alpha / a0;
+        self.a1 = (-2.0 * cos_w0) / a0;
+        self.a2 = (1.0 - alpha) / a0;
+    }
+
+    fn set_notch(&mut self, fs: f64, freq: f64, q: f64) {
+        if freq >= fs * 0.48 {
+            self.set_identity();
+            return;
+        }
+        let w0 = 2.0 * PI * freq / fs;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * q.max(0.1));
+        let a0 = 1.0 + alpha;
+        self.b0 = 1.0 / a0;
+        self.b1 = (-2.0 * cos_w0) / a0;
+        self.b2 = 1.0 / a0;
+        self.a1 = (-2.0 * cos_w0) / a0;
+        self.a2 = (1.0 - alpha) / a0;
+    }
+
+    /// Analytical magnitude squared |H(e^{jw})|^2 at frequency `freq` Hz.
+    fn mag_sq(&self, fs: f64, freq: f64) -> f64 {
+        let w = 2.0 * PI * freq / fs;
+        let cw = w.cos();
+        let sw = w.sin();
+        let c2w = (2.0 * w).cos();
+        let s2w = (2.0 * w).sin();
+        let nr = self.b0 + self.b1 * cw + self.b2 * c2w;
+        let ni = -(self.b1 * sw + self.b2 * s2w);
+        let dr = 1.0 + self.a1 * cw + self.a2 * c2w;
+        let di = -(self.a1 * sw + self.a2 * s2w);
+        let num = nr * nr + ni * ni;
+        let den = (dr * dr + di * di).max(1e-24);
+        num / den
+    }
+
     #[inline(always)]
     fn process(&mut self, x: f64) -> f64 {
         // Direct Form II Transposed for minimal quantization noise
@@ -286,6 +377,7 @@ pub struct TenBandEq {
     sample_rate: u32,
     channels: usize,
     filters: Vec<[Biquad; 10]>,
+    custom_filters: Vec<Vec<Biquad>>,
     preamp_lin: f64,
     last_settings: EqSettings,
 }
@@ -296,6 +388,7 @@ impl TenBandEq {
             sample_rate,
             channels,
             filters: vec![[Biquad::default(); 10]; channels],
+            custom_filters: vec![vec![Biquad::default(); settings.custom_bands.len()]; channels],
             preamp_lin: 1.0,
             last_settings: EqSettings::default(),
         };
@@ -304,21 +397,22 @@ impl TenBandEq {
     }
 
     pub fn update(&mut self, sample_rate: u32, channels: usize, settings: &EqSettings) {
+        let custom_len = settings.custom_bands.len();
         if self.channels != channels {
             self.channels = channels;
             self.filters = vec![[Biquad::default(); 10]; channels];
+            self.custom_filters = vec![vec![Biquad::default(); custom_len]; channels];
         } else if self.sample_rate == sample_rate && self.last_settings == *settings {
             return;
         }
         self.sample_rate = sample_rate;
         self.last_settings = settings.clone();
-        self.preamp_lin = 10.0f64.powf(settings.preamp_db as f64 / 20.0);
 
         let fs = sample_rate.max(8000) as f64;
         for ch_filters in &mut self.filters {
             for (idx, bq) in ch_filters.iter_mut().enumerate() {
                 let freq = EQ_FREQUENCIES[idx];
-                let gain = settings.bands_db[idx] as f64;
+                let gain = settings.bands_db[idx].clamp(-24.0, 24.0) as f64;
                 match idx {
                     0 => bq.set_low_shelf(fs, freq, gain),
                     9 => bq.set_high_shelf(fs, freq, gain),
@@ -326,11 +420,79 @@ impl TenBandEq {
                 }
             }
         }
+
+        if self.custom_filters.len() != channels {
+            self.custom_filters
+                .resize_with(channels, || vec![Biquad::default(); custom_len]);
+        }
+        for (ch, ch_custom) in self.custom_filters.iter_mut().enumerate() {
+            if ch_custom.len() != custom_len {
+                ch_custom.resize(custom_len, Biquad::default());
+            }
+            for (bq, band) in ch_custom.iter_mut().zip(settings.custom_bands.iter()) {
+                let target_match = match band.channel {
+                    EqChannelTarget::All => true,
+                    EqChannelTarget::Left => ch == 0,
+                    EqChannelTarget::Right => ch == 1,
+                };
+                if !band.enabled || !target_match {
+                    bq.set_identity();
+                    continue;
+                }
+                let f = band.freq_hz.clamp(20.0, 20_000.0) as f64;
+                let q = band.q.clamp(0.1, 18.0) as f64;
+                let g = band.gain_db.clamp(-24.0, 24.0) as f64;
+                match band.filter_type {
+                    EqFilterType::Peak => bq.set_peaking(fs, f, q, g),
+                    EqFilterType::LowShelf => bq.set_low_shelf(fs, f, g),
+                    EqFilterType::HighShelf => bq.set_high_shelf(fs, f, g),
+                    EqFilterType::LowPass => bq.set_low_pass(fs, f, q),
+                    EqFilterType::HighPass => bq.set_high_pass(fs, f, q),
+                    EqFilterType::BandPass => bq.set_band_pass(fs, f, q),
+                    EqFilterType::Notch => bq.set_notch(fs, f, q),
+                }
+            }
+        }
+
+        // Peace "Prevent Clipping" Auto-Preamp: evaluate combined magnitude peak across 20..20kHz
+        let mut eff_preamp_db = settings.preamp_db as f64;
+        if settings.prevent_clipping && !self.filters.is_empty() {
+            let mut max_boost_db = 0.0f64;
+            let log_min = 20.0f64.ln();
+            let log_max = (fs * 0.45).clamp(100.0, 20_000.0).ln();
+            for step in 0..96 {
+                let f = (log_min + (log_max - log_min) * (step as f64 / 95.0)).exp();
+                for ch in 0..self.filters.len().min(2) {
+                    let mut mag2 = 1.0f64;
+                    for bq in &self.filters[ch] {
+                        mag2 *= bq.mag_sq(fs, f);
+                    }
+                    if let Some(cb) = self.custom_filters.get(ch) {
+                        for bq in cb {
+                            mag2 *= bq.mag_sq(fs, f);
+                        }
+                    }
+                    let db = 10.0 * mag2.max(1e-24).log10();
+                    if db > max_boost_db {
+                        max_boost_db = db;
+                    }
+                }
+            }
+            if eff_preamp_db + max_boost_db > 0.0 {
+                eff_preamp_db = -max_boost_db - 0.1;
+            }
+        }
+        self.preamp_lin = 10.0f64.powf(eff_preamp_db / 20.0);
     }
 
     pub fn reset(&mut self) {
         for ch_filters in &mut self.filters {
             for bq in ch_filters.iter_mut() {
+                bq.reset();
+            }
+        }
+        for ch_custom in &mut self.custom_filters {
+            for bq in ch_custom.iter_mut() {
                 bq.reset();
             }
         }
@@ -341,13 +503,58 @@ impl TenBandEq {
             return;
         }
         let preamp = self.preamp_lin;
-        for (channel, filters) in planar.iter_mut().zip(self.filters.iter_mut()) {
-            for sample in channel.iter_mut() {
-                let mut x = (*sample as f64) * preamp;
-                for bq in filters.iter_mut() {
-                    x = bq.process(x);
+        let bal = settings.balance.clamp(-1.0, 1.0) as f64;
+        let bal_l = if bal > 0.0 { 1.0 - bal } else { 1.0 };
+        let bal_r = if bal < 0.0 { 1.0 + bal } else { 1.0 };
+
+        for (ch, channel) in planar.iter_mut().enumerate() {
+            let Some(filters) = self.filters.get_mut(ch) else {
+                continue;
+            };
+            let ch_gain = preamp * match ch {
+                0 => bal_l,
+                1 => bal_r,
+                _ => 1.0,
+            };
+            let custom = self.custom_filters.get_mut(ch);
+            if let Some(custom_bqs) = custom {
+                for sample in channel.iter_mut() {
+                    let mut x = (*sample as f64) * ch_gain;
+                    for bq in filters.iter_mut() {
+                        x = bq.process(x);
+                    }
+                    for bq in custom_bqs.iter_mut() {
+                        x = bq.process(x);
+                    }
+                    *sample = x as f32;
                 }
-                *sample = x as f32;
+            } else {
+                for sample in channel.iter_mut() {
+                    let mut x = (*sample as f64) * ch_gain;
+                    for bq in filters.iter_mut() {
+                        x = bq.process(x);
+                    }
+                    *sample = x as f32;
+                }
+            }
+        }
+
+        // Peace Stereo Effects: Swap L/R and Mono Sum
+        if planar.len() >= 2 {
+            let frames = planar[0].len().min(planar[1].len());
+            if settings.swap_lr {
+                for i in 0..frames {
+                    let tmp = planar[0][i];
+                    planar[0][i] = planar[1][i];
+                    planar[1][i] = tmp;
+                }
+            }
+            if settings.mono {
+                for i in 0..frames {
+                    let m = 0.5 * (planar[0][i] + planar[1][i]);
+                    planar[0][i] = m;
+                    planar[1][i] = m;
+                }
             }
         }
     }
