@@ -2,7 +2,7 @@
 
 #define MyAppName "Sonora Hi-Res Audio Player"
 #define MyAppShortName "Sonora"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "Sonora Audio"
 #define MyAppExeName "Sonora.exe"
 

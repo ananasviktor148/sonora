@@ -5190,6 +5190,22 @@ impl AudioPlayerApp {
                         self.active_tab = CenterTab::Plugins;
                     }
                 }
+
+                if self.status.is_exclusive {
+                    let excl_lbl = if self.status.is_dop {
+                        "WASAPI EXCLUSIVE · DoP"
+                    } else {
+                        "WASAPI EXCLUSIVE"
+                    };
+                    if dsp_quick_button(ui, excl_lbl, Some(accent_signal()))
+                        .on_hover_text(
+                            "Bit-exact Windows WASAPI Exclusive Mode active — Windows mixer bypassed. Click to configure.",
+                        )
+                        .clicked()
+                    {
+                        self.active_tab = CenterTab::UpsamplerDsd;
+                    }
+                }
             });
         });
     }
@@ -5642,6 +5658,56 @@ impl AudioPlayerApp {
                             }
                         });
                     });
+
+                    #[cfg(target_os = "windows")]
+                    {
+                        ui.add_space(SPACE_SM);
+                        settings_row(ui, DSP_LBL_W, "OUTPUT MODE", |ui| {
+                            flow_row(ui, CONTROL_H_COMPACT, egui::vec2(SPACE_SM, SPACE_SM), |ui| {
+                                if toggle_chip(
+                                    ui,
+                                    "Shared (Windows Mixer)",
+                                    !self.config.wasapi_exclusive,
+                                    text_primary(),
+                                )
+                                .on_hover_text(
+                                    "Mixes Sonora cleanly with browser/system audio via Windows WASAPI Shared Mode",
+                                )
+                                .clicked()
+                                    && self.config.wasapi_exclusive
+                                {
+                                    self.config.wasapi_exclusive = false;
+                                    changed = true;
+                                }
+                                if toggle_chip(
+                                    ui,
+                                    "WASAPI Exclusive (Bit-Exact)",
+                                    self.config.wasapi_exclusive,
+                                    accent_signal(),
+                                )
+                                .on_hover_text(
+                                    "Takes direct exclusive control of your DAC for PCM & DSD, bypassing the Windows mixer and switching DAC hardware sample rates automatically",
+                                )
+                                .clicked()
+                                    && !self.config.wasapi_exclusive
+                                {
+                                    self.config.wasapi_exclusive = true;
+                                    changed = true;
+                                }
+                            });
+                            ui.add_space(4.0);
+                            let excl_help = if self.config.wasapi_exclusive {
+                                "Bypasses the Windows mixer & switches your DAC sample rate automatically (other apps are muted while playing)."
+                            } else {
+                                "Plays alongside other Windows apps. Switch to WASAPI Exclusive for bit-exact hardware DAC sample-rate switching."
+                            };
+                            ui.label(
+                                egui::RichText::new(excl_help)
+                                    .size(11.0)
+                                    .color(text_muted()),
+                            );
+                        });
+                    }
                 });
 
                 ui.add_space(SPACE_MD);
@@ -8465,6 +8531,10 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                     .is_empty();
                             let dsp_lbl = if self.status.is_dop {
                                 "DoP 1.1"
+                            } else if self.status.is_exclusive && dsp_active {
+                                "EXCL · DSP"
+                            } else if self.status.is_exclusive {
+                                "EXCL · DIRECT"
                             } else if dsp_active {
                                 "DSP ON"
                             } else {
@@ -8488,7 +8558,9 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                             ui.painter().circle_filled(
                                                 dr.center(),
                                                 3.2,
-                                                if dsp_active || self.status.is_dop {
+                                                if self.status.is_exclusive {
+                                                    accent_signal()
+                                                } else if dsp_active || self.status.is_dop {
                                                     status_active()
                                                 } else {
                                                     text_muted()
@@ -8535,6 +8607,40 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
             egui::Stroke::new(1.0_f32, border_subtle()),
             egui::StrokeKind::Inside,
         );
+
+        if self.status.is_dop {
+            let c = rect.center();
+            p.circle_filled(egui::pos2(c.x, c.y - 26.0), 4.0, accent_signal());
+            p.text(
+                egui::pos2(c.x, c.y - 8.0),
+                egui::Align2::CENTER_CENTER,
+                "DIRECT DSD · DoP v1.1 BIT-EXACT PASSTHROUGH",
+                egui::FontId::monospace(11.5),
+                text_primary(),
+            );
+            let spec = format!(
+                "{} · {} · {} · {}CH",
+                self.status.output_backend_label,
+                format_rate(self.status.output_sample_rate),
+                self.status.output_format_label,
+                self.status.output_channels
+            );
+            p.text(
+                egui::pos2(c.x, c.y + 12.0),
+                egui::Align2::CENTER_CENTER,
+                spec,
+                egui::FontId::monospace(10.0),
+                status_active(),
+            );
+            p.text(
+                egui::pos2(c.x, c.y + 30.0),
+                egui::Align2::CENTER_CENTER,
+                "Software DSP, EQ, Volume & FFT Bypassed for Bit-Exact Hardware DSD Lock",
+                egui::FontId::proportional(11.0),
+                text_muted(),
+            );
+            return;
+        }
 
         let left_gutter = 36.0_f32;
         let top_pad = 20.0_f32;

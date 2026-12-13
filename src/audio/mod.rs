@@ -5,6 +5,8 @@ pub mod dsd;
 pub mod dsp;
 pub mod loudness;
 pub mod ringbuf;
+#[cfg(target_os = "windows")]
+pub(crate) mod wasapi_exclusive;
 
 use serde::Serialize;
 
@@ -331,9 +333,12 @@ mod desktop {
         is_ffmpeg_available, open_decoder, probe_track_info, StreamProperties, StreamingDecoder,
         TrackInfo,
     };
+    use crate::audio::dsd::{f32_to_exact_dop_i32, dop_silence_f32};
     use crate::audio::dsp::{ChannelMuteSolo, MultiChannelRouter, StreamingUpsampler, TenBandEq};
     use crate::audio::ringbuf::{AudioRingBuffer, VisualizerTap};
-    use crate::config::{AppConfig, AutoVolumeMode, DownmixMode};
+    #[cfg(target_os = "windows")]
+    use crate::audio::wasapi_exclusive::WasapiExclusiveStream;
+    use crate::config::{AppConfig, AutoVolumeMode, DownmixMode, DsdOutputMode, DsdSettings};
     use crate::plugins::PluginDspChain;
 
     #[derive(Debug, Clone)]
@@ -386,6 +391,7 @@ mod desktop {
         pub output_backend_label: String,
         pub is_dsd: bool,
         pub is_dop: bool,
+        pub is_exclusive: bool,
         pub upsampled: bool,
         pub downmixed: bool,
         pub auto_volume: AutoVolumeStatus,
@@ -410,6 +416,7 @@ mod desktop {
                 output_backend_label: host_backend_label(cpal::default_host().id()),
                 is_dsd: false,
                 is_dop: false,
+                is_exclusive: false,
                 upsampled: false,
                 downmixed: false,
                 auto_volume: AutoVolumeStatus::default(),
@@ -421,16 +428,16 @@ mod desktop {
 
     // ── Shared Lock-Free Callback Control ────────────────────────────────────
 
-    struct CallbackControl {
-        playing: AtomicBool,
-        eof_reached: AtomicBool,
-        track_finished: AtomicBool,
+    pub(crate) struct CallbackControl {
+        pub(crate) playing: AtomicBool,
+        pub(crate) eof_reached: AtomicBool,
+        pub(crate) track_finished: AtomicBool,
         volume_bits: AtomicU32,
         auto_gain_bits: AtomicU32,
-        soft_clip: AtomicBool,
+        pub(crate) soft_clip: AtomicBool,
         muted: AtomicBool,
         dop_mode: AtomicBool,
-        played_frames: AtomicU64,
+        pub(crate) played_frames: AtomicU64,
     }
 
     impl CallbackControl {
@@ -448,7 +455,7 @@ mod desktop {
             }
         }
 
-        fn effective_user_gain(&self) -> f32 {
+        pub(crate) fn effective_user_gain(&self) -> f32 {
             if self.dop_mode.load(Ordering::Relaxed) {
                 return 1.0; // Must be bit-exact unity for DoP markers
             }
@@ -458,7 +465,7 @@ mod desktop {
             f32::from_bits(self.volume_bits.load(Ordering::Relaxed))
         }
 
-        fn target_auto_gain(&self) -> f32 {
+        pub(crate) fn target_auto_gain(&self) -> f32 {
             if self.dop_mode.load(Ordering::Relaxed) {
                 return 1.0;
             }
@@ -766,33 +773,84 @@ fn choose_output_config(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn fill_cpal_buffer<T: Copy>(
-    data: &mut [T],
-    silence: T,
-    convert: impl Fn(f32) -> T,
-    scratch: &mut Vec<f32>,
-    ring: &AudioRingBuffer,
-    ctrl: &CallbackControl,
-    channels: usize,
-    ramp_coeff: f32,
-    smooth_auto_gain: &mut f32,
-) {
-    if !ctrl.playing.load(Ordering::Relaxed) {
-        data.fill(silence);
-        *smooth_auto_gain = ctrl.target_auto_gain();
-        return;
-    }
-    if scratch.len() < data.len() {
-        scratch.resize(data.len(), 0.0);
-    }
-    let got = ring.pop(&mut scratch[..data.len()]);
-    let is_dop = ctrl.dop_mode.load(Ordering::Relaxed);
-    if is_dop {
-        for (dst, &src) in data.iter_mut().zip(scratch.iter()).take(got) {
-            *dst = convert(src.clamp(-1.0, 1.0));
+    #[allow(clippy::too_many_arguments)]
+    fn fill_cpal_buffer<T: Copy>(
+        data: &mut [T],
+        silence: T,
+        convert_pcm: impl Fn(f32) -> T,
+        convert_dop: impl Fn(f32) -> T,
+        scratch: &mut Vec<f32>,
+        ring: &AudioRingBuffer,
+        ctrl: &CallbackControl,
+        channels: usize,
+        ramp_coeff: f32,
+        smooth_auto_gain: &mut f32,
+        dop_silence_toggle: &mut bool,
+    ) {
+        let is_dop = ctrl.dop_mode.load(Ordering::Relaxed);
+        if !ctrl.playing.load(Ordering::Relaxed) {
+            if is_dop {
+                let frames = data.len() / channels;
+                for f in 0..frames {
+                    let s = convert_dop(dop_silence_f32(*dop_silence_toggle));
+                    *dop_silence_toggle = !*dop_silence_toggle;
+                    let base = f * channels;
+                    for c in 0..channels {
+                        data[base + c] = s;
+                    }
+                }
+                for d in &mut data[(frames * channels)..] {
+                    *d = silence;
+                }
+            } else {
+                data.fill(silence);
+            }
+            *smooth_auto_gain = ctrl.target_auto_gain();
+            return;
         }
-    } else {
+        if scratch.len() < data.len() {
+            scratch.resize(data.len(), 0.0);
+        }
+        let got = ring.pop(&mut scratch[..data.len()]);
+        if is_dop {
+            let got_frames = got / channels;
+            let got_aligned = got_frames * channels;
+            for f in 0..got_frames {
+                let base = f * channels;
+                for c in 0..channels {
+                    let v = scratch[base + c];
+                    if c == 0 {
+                        let v24 = crate::audio::dsd::f32_to_exact_dop_i24(v);
+                        *dop_silence_toggle = ((v24 >> 16) & 0xFF) != 0xFA;
+                    }
+                    data[base + c] = convert_dop(v);
+                }
+            }
+            if got_aligned < data.len() {
+                let rem_frames = (data.len() - got_aligned) / channels;
+                for f in 0..rem_frames {
+                    let s = convert_dop(dop_silence_f32(*dop_silence_toggle));
+                    *dop_silence_toggle = !*dop_silence_toggle;
+                    let base = got_aligned + f * channels;
+                    for c in 0..channels {
+                        data[base + c] = s;
+                    }
+                }
+                for d in &mut data[(got_aligned + rem_frames * channels)..] {
+                    *d = silence;
+                }
+                if got_frames == 0 && ctrl.eof_reached.load(Ordering::Acquire) {
+                    ctrl.track_finished.store(true, Ordering::Release);
+                    ctrl.playing.store(false, Ordering::Relaxed);
+                }
+            }
+            if got_frames > 0 {
+                ctrl.played_frames
+                    .fetch_add(got_frames as u64, Ordering::Relaxed);
+            }
+            return;
+        }
+
         let user_gain = ctrl.effective_user_gain();
         let target_auto = ctrl.target_auto_gain();
         let soft_clip = ctrl.soft_clip.load(Ordering::Relaxed);
@@ -802,137 +860,153 @@ fn fill_cpal_buffer<T: Copy>(
             let total_gain = user_gain * *smooth_auto_gain;
             let base = f * channels;
             for c in 0..channels {
-                data[base + c] = convert(output_soft_clip(scratch[base + c] * total_gain, soft_clip));
+                data[base + c] = convert_pcm(output_soft_clip(scratch[base + c] * total_gain, soft_clip));
             }
         }
         for i in (frames * channels)..got {
-            data[i] = convert(output_soft_clip(
+            data[i] = convert_pcm(output_soft_clip(
                 scratch[i] * user_gain * *smooth_auto_gain,
                 soft_clip,
             ));
         }
-    }
-    if got < data.len() {
-        data[got..].fill(silence);
-        if got == 0 && ctrl.eof_reached.load(Ordering::Acquire) {
-            ctrl.track_finished.store(true, Ordering::Release);
-            ctrl.playing.store(false, Ordering::Relaxed);
+        if got < data.len() {
+            data[got..].fill(silence);
+            if got == 0 && ctrl.eof_reached.load(Ordering::Acquire) {
+                ctrl.track_finished.store(true, Ordering::Release);
+                ctrl.playing.store(false, Ordering::Relaxed);
+            }
+        }
+        if got > 0 {
+            ctrl.played_frames
+                .fetch_add((got / channels) as u64, Ordering::Relaxed);
         }
     }
-    if got > 0 {
-        ctrl.played_frames
-            .fetch_add((got / channels) as u64, Ordering::Relaxed);
+
+    fn build_cpal_stream(
+        device: &cpal::Device,
+        chosen: &ChosenOutput,
+        ring: Arc<AudioRingBuffer>,
+        ctrl: Arc<CallbackControl>,
+    ) -> Result<cpal::Stream> {
+        let channels = (chosen.config.channels as usize).max(1);
+        let sample_rate = chosen.config.sample_rate.0.max(8_000) as f32;
+        // Smooth ~45 ms exponential gain ramp to eliminate clicks when switching modes or tracks
+        let ramp_coeff = (1.0 - (-1.0 / (sample_rate * 0.045)).exp()).clamp(0.0001, 1.0);
+        let err_fn = |err| log::error!("Audio output stream error: {}", err);
+
+        let stream = match chosen.sample_format {
+            SampleFormat::F32 => {
+                let mut scratch = vec![0.0f32; 8192];
+                let mut smooth_auto_gain = ctrl.target_auto_gain();
+                let mut dop_toggle = false;
+                device.build_output_stream(
+                    &chosen.config,
+                    move |data: &mut [f32], _| {
+                        fill_cpal_buffer(
+                            data,
+                            0.0f32,
+                            |s| s,
+                            |s| s.clamp(-1.0, 1.0),
+                            &mut scratch,
+                            &ring,
+                            &ctrl,
+                            channels,
+                            ramp_coeff,
+                            &mut smooth_auto_gain,
+                            &mut dop_toggle,
+                        );
+                    },
+                    err_fn,
+                    None,
+                )?
+            }
+            SampleFormat::I32 => {
+                let mut scratch = vec![0.0f32; 8192];
+                let mut smooth_auto_gain = ctrl.target_auto_gain();
+                let mut dop_toggle = false;
+                device.build_output_stream(
+                    &chosen.config,
+                    move |data: &mut [i32], _| {
+                        fill_cpal_buffer(
+                            data,
+                            0i32,
+                            |s| (s as f64 * i32::MAX as f64) as i32,
+                            f32_to_exact_dop_i32,
+                            &mut scratch,
+                            &ring,
+                            &ctrl,
+                            channels,
+                            ramp_coeff,
+                            &mut smooth_auto_gain,
+                            &mut dop_toggle,
+                        );
+                    },
+                    err_fn,
+                    None,
+                )?
+            }
+            SampleFormat::I16 => {
+                let mut scratch = vec![0.0f32; 8192];
+                let mut smooth_auto_gain = ctrl.target_auto_gain();
+                let mut dop_toggle = false;
+                device.build_output_stream(
+                    &chosen.config,
+                    move |data: &mut [i16], _| {
+                        fill_cpal_buffer(
+                            data,
+                            0i16,
+                            |s| (s * i16::MAX as f32) as i16,
+                            |s| (s * i16::MAX as f32) as i16,
+                            &mut scratch,
+                            &ring,
+                            &ctrl,
+                            channels,
+                            ramp_coeff,
+                            &mut smooth_auto_gain,
+                            &mut dop_toggle,
+                        );
+                    },
+                    err_fn,
+                    None,
+                )?
+            }
+            other => {
+                return Err(anyhow!("Unsupported CPAL output sample format: {:?}", other));
+            }
+        };
+
+        stream.play()?;
+        Ok(stream)
     }
-}
 
-fn build_cpal_stream(
-    device: &cpal::Device,
-    chosen: &ChosenOutput,
-    ring: Arc<AudioRingBuffer>,
-    ctrl: Arc<CallbackControl>,
-) -> Result<cpal::Stream> {
-    let channels = (chosen.config.channels as usize).max(1);
-    let sample_rate = chosen.config.sample_rate.0.max(8_000) as f32;
-    // Smooth ~45 ms exponential gain ramp to eliminate clicks when switching modes or tracks
-    let ramp_coeff = (1.0 - (-1.0 / (sample_rate * 0.045)).exp()).clamp(0.0001, 1.0);
-    let err_fn = |err| log::error!("Audio output stream error: {}", err);
+    #[allow(dead_code)]
+    enum OutputStream {
+        Cpal(cpal::Stream),
+        #[cfg(target_os = "windows")]
+        WasapiExclusive(WasapiExclusiveStream),
+    }
 
-    let stream = match chosen.sample_format {
-        SampleFormat::F32 => {
-            let mut scratch = vec![0.0f32; 8192];
-            let mut smooth_auto_gain = ctrl.target_auto_gain();
-            device.build_output_stream(
-                &chosen.config,
-                move |data: &mut [f32], _| {
-                    fill_cpal_buffer(
-                        data,
-                        0.0f32,
-                        |s| s,
-                        &mut scratch,
-                        &ring,
-                        &ctrl,
-                        channels,
-                        ramp_coeff,
-                        &mut smooth_auto_gain,
-                    );
-                },
-                err_fn,
-                None,
-            )?
-        }
-        SampleFormat::I32 => {
-            let mut scratch = vec![0.0f32; 8192];
-            let mut smooth_auto_gain = ctrl.target_auto_gain();
-            device.build_output_stream(
-                &chosen.config,
-                move |data: &mut [i32], _| {
-                    fill_cpal_buffer(
-                        data,
-                        0i32,
-                        |s| (s as f64 * i32::MAX as f64) as i32,
-                        &mut scratch,
-                        &ring,
-                        &ctrl,
-                        channels,
-                        ramp_coeff,
-                        &mut smooth_auto_gain,
-                    );
-                },
-                err_fn,
-                None,
-            )?
-        }
-        SampleFormat::I16 => {
-            let mut scratch = vec![0.0f32; 8192];
-            let mut smooth_auto_gain = ctrl.target_auto_gain();
-            device.build_output_stream(
-                &chosen.config,
-                move |data: &mut [i16], _| {
-                    fill_cpal_buffer(
-                        data,
-                        0i16,
-                        |s| (s * i16::MAX as f32) as i16,
-                        &mut scratch,
-                        &ring,
-                        &ctrl,
-                        channels,
-                        ramp_coeff,
-                        &mut smooth_auto_gain,
-                    );
-                },
-                err_fn,
-                None,
-            )?
-        }
-        other => {
-            return Err(anyhow!("Unsupported CPAL output sample format: {:?}", other));
-        }
-    };
+    // ── Engine Worker Loop ───────────────────────────────────────────────────────
 
-    stream.play()?;
-    Ok(stream)
-}
-
-// ── Engine Worker Loop ───────────────────────────────────────────────────────
-
-struct ActivePipeline {
-    path: PathBuf,
-    decoder: Option<Box<dyn StreamingDecoder>>,
-    props: StreamProperties,
-    upsampler: Option<StreamingUpsampler>,
-    eq: TenBandEq,
-    plugin_chain: PluginDspChain,
-    router: MultiChannelRouter,
-    ring: Arc<AudioRingBuffer>,
-    _stream: cpal::Stream,
-    output_rate: u32,
-    output_channels: u16,
-    device_name: String,
-    sample_format: SampleFormat,
-    seek_base_secs: f64,
-    pending_interleaved: Vec<f32>,
-    pending_offset: usize,
-}
+    struct ActivePipeline {
+        path: PathBuf,
+        effective_dsd: DsdSettings,
+        decoder: Option<Box<dyn StreamingDecoder>>,
+        props: StreamProperties,
+        upsampler: Option<StreamingUpsampler>,
+        eq: TenBandEq,
+        plugin_chain: PluginDspChain,
+        router: MultiChannelRouter,
+        ring: Arc<AudioRingBuffer>,
+        _stream: OutputStream,
+        output_rate: u32,
+        output_channels: u16,
+        device_name: String,
+        output_format_label: String,
+        seek_base_secs: f64,
+        pending_interleaved: Vec<f32>,
+        pending_offset: usize,
+    }
 
 fn audio_worker_loop(
     cmd_rx: Receiver<AudioCommand>,
@@ -1044,11 +1118,14 @@ fn audio_worker_loop(
 
             match next {
                 Ok(Some(mut planar)) => {
-                    // 1. Apply per-channel mute/solo
-                    MultiChannelRouter::apply_mute_solo(&mut planar, &mute_solo);
-
-                    // 2. Tap real-time visualizer & per-channel VU meters
-                    visualizer.push_planar(&planar);
+                    // 1. Apply per-channel mute/solo (preserving valid DoP markers when in DoP mode)
+                    // 2. Tap real-time visualizer & per-channel VU meters (skip raw 0x05/0xFA DoP packets)
+                    if pipe.props.is_dop {
+                        MultiChannelRouter::apply_mute_solo_dop(&mut planar, &mute_solo);
+                    } else {
+                        MultiChannelRouter::apply_mute_solo(&mut planar, &mute_solo);
+                        visualizer.push_planar(&planar);
+                    }
 
                     // 3. Optional audiophile upsampling / rate adaptation
                     let mut processed = if let Some(ref mut up) = pipe.upsampler {
@@ -1214,7 +1291,7 @@ fn handle_command(
 
                 // Re-open decoder if it had already reached EOF
                 if pipe.decoder.is_none() {
-                    if let Ok(dec) = open_decoder(&pipe.path, &config.dsd) {
+                    if let Ok(dec) = open_decoder(&pipe.path, &pipe.effective_dsd) {
                         pipe.decoder = Some(dec);
                     }
                 }
@@ -1222,7 +1299,7 @@ fn handle_command(
                 if let Some(ref mut dec) = pipe.decoder {
                     if let Err(e) = dec.seek(clamped) {
                         log::warn!("Seek failed, reopening at {}: {}", clamped, e);
-                        if let Ok(mut fresh) = open_decoder(&pipe.path, &config.dsd) {
+                        if let Ok(mut fresh) = open_decoder(&pipe.path, &pipe.effective_dsd) {
                             let _ = fresh.seek(clamped);
                             *dec = fresh;
                         }
@@ -1277,12 +1354,12 @@ fn handle_command(
             let mut s = shared.write();
             s.status.auto_volume = av_status.clone();
             if let Some(ref pipe) = pipeline {
-                s.status.signal_path = build_signal_path(
+                s.status.signal_path = super::build_signal_path_str(
                     &pipe.props,
                     pipe.output_rate,
                     pipe.output_channels,
                     &pipe.device_name,
-                    pipe.sample_format,
+                    &pipe.output_format_label,
                     config,
                     &av_status,
                     &pipe.plugin_chain.active_names(),
@@ -1312,12 +1389,12 @@ fn handle_command(
             let mut s = shared.write();
             s.status.auto_volume = status.clone();
             if let Some(ref pipe) = pipeline {
-                s.status.signal_path = build_signal_path(
+                s.status.signal_path = super::build_signal_path_str(
                     &pipe.props,
                     pipe.output_rate,
                     pipe.output_channels,
                     &pipe.device_name,
-                    pipe.sample_format,
+                    &pipe.output_format_label,
                     config,
                     &status,
                     &pipe.plugin_chain.active_names(),
@@ -1331,6 +1408,7 @@ fn handle_command(
                 || config.resampler_quality != new_cfg.resampler_quality
                 || config.filter_rolloff != new_cfg.filter_rolloff
                 || config.dsd != new_cfg.dsd
+                || config.wasapi_exclusive != new_cfg.wasapi_exclusive
                 || config.multichannel.downmix_mode != new_cfg.multichannel.downmix_mode;
 
             *config = *new_cfg;
@@ -1366,12 +1444,12 @@ fn handle_command(
                                 av.bypassed_for_dop = false;
                             }
                             status.auto_volume = av.clone();
-                            status.signal_path = build_signal_path(
+                            status.signal_path = super::build_signal_path_str(
                                 &new_pipe.props,
                                 new_pipe.output_rate,
                                 new_pipe.output_channels,
                                 &new_pipe.device_name,
-                                new_pipe.sample_format,
+                                &new_pipe.output_format_label,
                                 config,
                                 &av,
                                 &new_pipe.plugin_chain.active_names(),
@@ -1394,12 +1472,12 @@ fn handle_command(
                         s.status.auto_volume = AutoVolumeStatus::default();
                     }
                     let av = s.status.auto_volume.clone();
-                    s.status.signal_path = build_signal_path(
+                    s.status.signal_path = super::build_signal_path_str(
                         &pipe.props,
                         pipe.output_rate,
                         pipe.output_channels,
                         &pipe.device_name,
-                        pipe.sample_format,
+                        &pipe.output_format_label,
                         config,
                         &av,
                         &pipe.plugin_chain.active_names(),
@@ -1417,12 +1495,12 @@ fn handle_command(
                 );
                 let mut s = shared.write();
                 let av = s.status.auto_volume.clone();
-                s.status.signal_path = build_signal_path(
+                s.status.signal_path = super::build_signal_path_str(
                     &pipe.props,
                     pipe.output_rate,
                     pipe.output_channels,
                     &pipe.device_name,
-                    pipe.sample_format,
+                    &pipe.output_format_label,
                     config,
                     &av,
                     &pipe.plugin_chain.active_names(),
@@ -1445,49 +1523,278 @@ fn open_and_start_pipeline(
     ctrl: &Arc<CallbackControl>,
 ) -> Result<(ActivePipeline, TrackInfo, PlaybackStatus)> {
     let mut track_info = probe_track_info(path);
-    let mut decoder = open_decoder(path, &config.dsd)?;
-    let props = decoder.properties().clone();
+    let mut effective_dsd = config.dsd.clone();
+    let mut decoder = open_decoder(path, &effective_dsd)?;
+    let mut props = decoder.properties().clone();
 
     if start_at > 0.05 {
         let _ = decoder.seek(start_at);
     }
 
     // Reconcile TrackInfo from exact decoder stream properties
-    track_info.sample_rate = props.source_sample_rate;
-    track_info.bit_depth = props.bit_depth;
-    track_info.channels = props.channels;
-    track_info.channel_labels = props.channel_labels.clone();
-    track_info.format = props.format_name.clone();
-    track_info.codec = props.codec_name.clone();
-    track_info.is_dsd = props.is_dsd;
-    track_info.dsd_rate = props.dsd_rate;
-    track_info.decoder_backend = props.backend.to_string();
-    if props.duration > 0.0 {
-        track_info.duration = props.duration;
+    let sync_track_info = |ti: &mut TrackInfo, p: &StreamProperties| {
+        ti.sample_rate = p.source_sample_rate;
+        ti.bit_depth = p.bit_depth;
+        ti.channels = p.channels;
+        ti.channel_labels = p.channel_labels.clone();
+        ti.format = p.format_name.clone();
+        ti.codec = p.codec_name.clone();
+        ti.is_dsd = p.is_dsd;
+        ti.dsd_rate = p.dsd_rate;
+        ti.decoder_backend = p.backend.to_string();
+        if p.duration > 0.0 {
+            ti.duration = p.duration;
+        }
+    };
+    sync_track_info(&mut track_info, &props);
+
+    let mut dop_fallback_notice: Option<String> = None;
+
+    // ── True Windows WASAPI Exclusive Mode Negotiation (DoP v1.1 & PCM) ─────
+    // 1. Direct DSD (DoP v1.1): requires exact carrier rate (176.4/352.8/705.6 kHz)
+    //    and >= 24-bit integer PCM; falls back cleanly to Hi-Res PCM if unsupported.
+    // 2. Regular PCM with `config.wasapi_exclusive == true`: negotiates exact or
+    //    closest hardware Exclusive sample rate & bit depth on the selected DAC;
+    //    falls back cleanly to WASAPI Shared Mode if exclusive access is unavailable.
+    #[cfg(target_os = "windows")]
+    let mut exclusive_open: Option<(WasapiExclusiveStream, Arc<AudioRingBuffer>, u32, bool)> = None;
+
+    if props.is_dop {
+        let dop_rate = props.decoded_sample_rate;
+        let ring_samples = ((dop_rate as usize) * (props.channels as usize) / 2).max(32_768);
+        let dop_ring = Arc::new(AudioRingBuffer::new(ring_samples));
+
+        ctrl.eof_reached.store(false, Ordering::SeqCst);
+        ctrl.track_finished.store(false, Ordering::SeqCst);
+        ctrl.played_frames.store(0, Ordering::SeqCst);
+        ctrl.dop_mode.store(true, Ordering::SeqCst);
+        ctrl.playing.store(autoplay, Ordering::SeqCst);
+
+        #[cfg(target_os = "windows")]
+        {
+            match WasapiExclusiveStream::open_dop(
+                config.selected_device.as_deref(),
+                dop_rate,
+                props.channels,
+                Arc::clone(&dop_ring),
+                Arc::clone(ctrl),
+            ) {
+                Ok(ws) => {
+                    log::info!(
+                        "Opened WASAPI Exclusive DoP v1.1 on '{}' @ {} Hz ({}ch, {})",
+                        ws.device_name,
+                        ws.sample_rate,
+                        ws.channels,
+                        ws.format_label
+                    );
+                    exclusive_open = Some((ws, dop_ring, dop_rate, true));
+                }
+                Err(excl_err) => {
+                    log::warn!(
+                        "WASAPI Exclusive DoP {} Hz unavailable ({}); falling back to Hi-Res PCM",
+                        dop_rate,
+                        excl_err
+                    );
+                    ctrl.playing.store(false, Ordering::SeqCst);
+                    ctrl.dop_mode.store(false, Ordering::SeqCst);
+                    effective_dsd.output_mode = DsdOutputMode::Pcm176k;
+                    decoder = open_decoder(path, &effective_dsd)?;
+                    props = decoder.properties().clone();
+                    if start_at > 0.05 {
+                        let _ = decoder.seek(start_at);
+                    }
+                    sync_track_info(&mut track_info, &props);
+                    dop_fallback_notice = Some(format!(
+                        "Direct DSD (DoP {}) unavailable — playing via Hi-Res PCM 176.4 kHz ({})",
+                        format_rate(dop_rate),
+                        excl_err
+                    ));
+                }
+            }
+        }
     }
 
-    // Compute desired output rate
-    let desired_rate = if props.is_dop {
-        props.decoded_sample_rate // DoP rate is strictly dsd_rate / 16
-    } else {
-        config.upsample_mode.resolve_rate(props.decoded_sample_rate)
-    };
+    #[cfg(target_os = "windows")]
+    if exclusive_open.is_none() && !props.is_dop && config.wasapi_exclusive {
+        let pcm_desired_rate = config.upsample_mode.resolve_rate(props.decoded_sample_rate);
+        let pcm_desired_ch: u16 = match config.multichannel.downmix_mode {
+            DownmixMode::StereoItu | DownmixMode::HeadphoneSpatial => 2,
+            DownmixMode::Auto | DownmixMode::NativePassthrough => props.channels,
+        };
+        let ring_samples = ((pcm_desired_rate.max(192_000) as usize)
+            * (pcm_desired_ch.max(2) as usize)
+            / 2)
+        .max(65_536);
+        let pcm_ring = Arc::new(AudioRingBuffer::new(ring_samples));
 
-    let device = select_cpal_device(&config.selected_device)?;
-    let device_name = device
-        .name()
-        .unwrap_or_else(|_| "Default Audio Output".to_string());
+        ctrl.eof_reached.store(false, Ordering::SeqCst);
+        ctrl.track_finished.store(false, Ordering::SeqCst);
+        ctrl.played_frames.store(0, Ordering::SeqCst);
+        ctrl.dop_mode.store(false, Ordering::SeqCst);
+        ctrl.playing.store(autoplay, Ordering::SeqCst);
 
-    let chosen = choose_output_config(
-        &device,
+        match WasapiExclusiveStream::open_pcm(
+            config.selected_device.as_deref(),
+            pcm_desired_rate,
+            pcm_desired_ch,
+            Arc::clone(&pcm_ring),
+            Arc::clone(ctrl),
+        ) {
+            Ok(ws) => {
+                log::info!(
+                    "Opened WASAPI Exclusive PCM on '{}' @ {} Hz ({}ch, {})",
+                    ws.device_name,
+                    ws.sample_rate,
+                    ws.channels,
+                    ws.format_label
+                );
+                exclusive_open = Some((ws, pcm_ring, pcm_desired_rate, false));
+            }
+            Err(excl_err) => {
+                log::warn!(
+                    "WASAPI Exclusive PCM unavailable ({}); falling back to WASAPI Shared Mode",
+                    excl_err
+                );
+                ctrl.playing.store(false, Ordering::SeqCst);
+                if dop_fallback_notice.is_none() {
+                    dop_fallback_notice = Some(format!(
+                        "WASAPI Exclusive unavailable — using Shared Mode ({})",
+                        excl_err
+                    ));
+                }
+            }
+        }
+    }
+
+    let (
+        stream,
+        ring,
+        output_rate,
+        output_channels,
+        device_name,
+        output_format_label,
+        output_backend_label,
         desired_rate,
-        props.channels,
-        config.multichannel.downmix_mode,
-        props.is_dop,
-    )?;
+        is_exclusive,
+    ) = {
+        #[cfg(target_os = "windows")]
+        let maybe_excl = exclusive_open;
+        #[cfg(not(target_os = "windows"))]
+        let maybe_excl: Option<((), Arc<AudioRingBuffer>, u32, bool)> = None;
 
-    let output_rate = chosen.config.sample_rate.0;
-    let output_channels = chosen.config.channels;
+        if let Some((ws, excl_ring, req_rate, is_dop_excl)) = maybe_excl {
+            #[cfg(target_os = "windows")]
+            {
+                let dev_name = ws.device_name.clone();
+                let fmt_lbl = ws.format_label.clone();
+                let rate = ws.sample_rate;
+                let ch = ws.channels;
+                let backend = if is_dop_excl {
+                    "WASAPI Exclusive · DoP v1.1".to_string()
+                } else {
+                    "WASAPI Exclusive".to_string()
+                };
+                (
+                    OutputStream::WasapiExclusive(ws),
+                    excl_ring,
+                    rate,
+                    ch,
+                    dev_name,
+                    fmt_lbl,
+                    backend,
+                    req_rate,
+                    true,
+                )
+            }
+            #[cfg(not(target_os = "windows"))]
+            unreachable!()
+        } else {
+            let device = select_cpal_device(&config.selected_device)?;
+            let device_name = device
+                .name()
+                .unwrap_or_else(|_| "Default Audio Output".to_string());
+
+            // On non-Windows platforms, verify exact DoP carrier rate & >= 24-bit depth;
+            // otherwise safely fall back to Hi-Res PCM instead of emitting DoP noise.
+            if props.is_dop {
+                let test_chosen = choose_output_config(
+                    &device,
+                    props.decoded_sample_rate,
+                    props.channels,
+                    config.multichannel.downmix_mode,
+                    true,
+                )?;
+                let exact_rate = test_chosen.config.sample_rate.0 == props.decoded_sample_rate;
+                let valid_depth = matches!(
+                    test_chosen.sample_format,
+                    SampleFormat::F32 | SampleFormat::I32
+                );
+                let valid_ch = test_chosen.config.channels >= props.channels;
+                if !exact_rate || !valid_depth || !valid_ch {
+                    effective_dsd.output_mode = DsdOutputMode::Pcm176k;
+                    decoder = open_decoder(path, &effective_dsd)?;
+                    props = decoder.properties().clone();
+                    if start_at > 0.05 {
+                        let _ = decoder.seek(start_at);
+                    }
+                    sync_track_info(&mut track_info, &props);
+                    dop_fallback_notice = Some(format!(
+                        "Direct DSD (DoP {}) requires exact DAC rate & ≥24-bit output — playing via Hi-Res PCM 176.4 kHz",
+                        format_rate(test_chosen.config.sample_rate.0)
+                    ));
+                }
+            }
+
+            let desired_rate = if props.is_dop {
+                props.decoded_sample_rate
+            } else {
+                config.upsample_mode.resolve_rate(props.decoded_sample_rate)
+            };
+
+            let chosen = choose_output_config(
+                &device,
+                desired_rate,
+                props.channels,
+                config.multichannel.downmix_mode,
+                props.is_dop,
+            )?;
+
+            let output_rate = chosen.config.sample_rate.0;
+            let output_channels = chosen.config.channels;
+
+            let ring_samples =
+                ((output_rate as usize) * (output_channels as usize) / 2).max(16_384);
+            let ring = Arc::new(AudioRingBuffer::new(ring_samples));
+
+            ctrl.eof_reached.store(false, Ordering::SeqCst);
+            ctrl.track_finished.store(false, Ordering::SeqCst);
+            ctrl.played_frames.store(0, Ordering::SeqCst);
+            ctrl.dop_mode.store(props.is_dop, Ordering::SeqCst);
+            ctrl.playing.store(autoplay, Ordering::SeqCst);
+
+            let cpal_stream =
+                build_cpal_stream(&device, &chosen, Arc::clone(&ring), Arc::clone(ctrl))?;
+
+            let fmt_label = match chosen.sample_format {
+                SampleFormat::F32 => "32-bit float",
+                SampleFormat::I32 => "32-bit int",
+                SampleFormat::I16 => "16-bit int",
+                _ => "PCM",
+            };
+
+            (
+                OutputStream::Cpal(cpal_stream),
+                ring,
+                output_rate,
+                output_channels,
+                device_name,
+                fmt_label.to_string(),
+                host_backend_label(cpal::default_host().id()),
+                desired_rate,
+                false,
+            )
+        }
+    };
 
     // Create streaming upsampler/resampler whenever decoded rate differs from DAC rate (and not DoP)
     let upsampler = if !props.is_dop && output_rate != props.decoded_sample_rate {
@@ -1501,18 +1808,6 @@ fn open_and_start_pipeline(
     } else {
         None
     };
-
-    // Size ring buffer for ~0.5 seconds of output audio (smooth playback + instant seek)
-    let ring_samples = ((output_rate as usize) * (output_channels as usize) / 2).max(16_384);
-    let ring = Arc::new(AudioRingBuffer::new(ring_samples));
-
-    ctrl.eof_reached.store(false, Ordering::SeqCst);
-    ctrl.track_finished.store(false, Ordering::SeqCst);
-    ctrl.played_frames.store(0, Ordering::SeqCst);
-    ctrl.dop_mode.store(props.is_dop, Ordering::SeqCst);
-    ctrl.playing.store(autoplay, Ordering::SeqCst);
-
-    let stream = build_cpal_stream(&device, &chosen, Arc::clone(&ring), Arc::clone(ctrl))?;
 
     let initial_av = AutoVolumeStatus {
         active: false,
@@ -1533,12 +1828,12 @@ fn open_and_start_pipeline(
     let mut plugin_chain = PluginDspChain::new(AppConfig::plugins_dir());
     plugin_chain.reload_from_disk(&config.plugins, output_rate, props.channels);
 
-    let signal_path = build_signal_path(
+    let signal_path = super::build_signal_path_str(
         &props,
         output_rate,
         output_channels,
         &device_name,
-        chosen.sample_format,
+        &output_format_label,
         config,
         &initial_av,
         &plugin_chain.active_names(),
@@ -1548,14 +1843,6 @@ fn open_and_start_pipeline(
     let downmixed = !props.is_dop && output_channels < props.channels;
     let rate_clamped =
         !props.is_dop && config.upsample_mode != UpsampleMode::Bypass && desired_rate > output_rate;
-    let output_backend_label = host_backend_label(cpal::default_host().id());
-
-    let fmt_label = match chosen.sample_format {
-        SampleFormat::F32 => "32-bit float",
-        SampleFormat::I32 => "32-bit int",
-        SampleFormat::I16 => "16-bit int",
-        _ => "PCM",
-    };
 
     let status = PlaybackStatus {
         state: if autoplay {
@@ -1571,15 +1858,16 @@ fn open_and_start_pipeline(
         rate_clamped,
         source_channels: props.channels,
         output_channels,
-        output_format_label: fmt_label.to_string(),
+        output_format_label: output_format_label.clone(),
         output_device_name: device_name.clone(),
         output_backend_label,
         is_dsd: props.is_dsd,
         is_dop: props.is_dop,
+        is_exclusive,
         upsampled,
         downmixed,
         auto_volume: initial_av,
-        error_message: None,
+        error_message: dop_fallback_notice,
         signal_path,
     };
 
@@ -1587,6 +1875,7 @@ fn open_and_start_pipeline(
 
     let pipe = ActivePipeline {
         path: path.to_path_buf(),
+        effective_dsd,
         decoder: Some(decoder),
         props,
         upsampler,
@@ -1598,7 +1887,7 @@ fn open_and_start_pipeline(
         output_rate,
         output_channels,
         device_name,
-        sample_format: chosen.sample_format,
+        output_format_label,
         seek_base_secs: start_at,
         pending_interleaved: Vec::new(),
         pending_offset: 0,
@@ -1606,35 +1895,6 @@ fn open_and_start_pipeline(
 
     Ok((pipe, track_info, status))
 }
-
-    #[allow(clippy::too_many_arguments)]
-    fn build_signal_path(
-        props: &StreamProperties,
-        output_rate: u32,
-        output_channels: u16,
-        device_name: &str,
-        sample_format: SampleFormat,
-        config: &AppConfig,
-        auto_vol: &AutoVolumeStatus,
-        active_dsp_plugins: &[String],
-    ) -> SignalPath {
-        let fmt_str = match sample_format {
-            SampleFormat::F32 => "32-bit float",
-            SampleFormat::I32 => "32-bit int",
-            SampleFormat::I16 => "16-bit int",
-            _ => "PCM",
-        };
-        super::build_signal_path_str(
-            props,
-            output_rate,
-            output_channels,
-            device_name,
-            fmt_str,
-            config,
-            auto_vol,
-            active_dsp_plugins,
-        )
-    }
 }
 
 #[cfg(not(target_os = "android"))]

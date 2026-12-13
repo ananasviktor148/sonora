@@ -44,42 +44,24 @@ fn main() -> eframe::Result {
     )
 }
 
-/// Generate a crisp 64x64 RGBA Swiss modernist high-contrast carbon & Braun orange emblem icon.
+/// Decode the embedded Atelier R1 hardware dial icon (`installer/sonora_icon.png`) for the
+/// Windows taskbar, Alt+Tab switcher, and native window icon.
 fn build_app_icon() -> eframe::egui::IconData {
-    let size = 64u32;
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
-    let c = (size as f32) * 0.5;
-
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 + 0.5 - c;
-            let dy = y as f32 + 0.5 - c;
-            let r = dx.hypot(dy);
-
-            let is_border = x == 1 || x == size - 2 || y == 1 || y == size - 2;
-            let (red, grn, blu, alpha) = if x == 0 || x == size - 1 || y == 0 || y == size - 1 {
-                (0, 0, 0, 0)
-            } else if is_border {
-                (58, 58, 68, 255) // 1px hairline outer frame
-            } else if (21.5..=23.5).contains(&r) {
-                (245, 245, 242, 255) // crisp Swiss white ring
-            } else if r < 11.0 {
-                (232, 93, 42, 255) // Braun International Orange core
-            } else {
-                (9, 9, 11, 255) // matte carbon ground
-            };
-
-            let idx = ((y * size + x) * 4) as usize;
-            rgba[idx] = red;
-            rgba[idx + 1] = grn;
-            rgba[idx + 2] = blu;
-            rgba[idx + 3] = alpha;
-        }
+    const ICON_PNG: &[u8] = include_bytes!("../installer/sonora_icon.png");
+    if let Ok(img) = image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png) {
+        let rgba_img = img.to_rgba8();
+        let (width, height) = rgba_img.dimensions();
+        return eframe::egui::IconData {
+            rgba: rgba_img.into_raw(),
+            width,
+            height,
+        };
     }
 
+    // Minimal fallback if PNG decode ever fails
     eframe::egui::IconData {
-        rgba,
-        width: size,
-        height: size,
+        rgba: vec![228, 82, 36, 255],
+        width: 1,
+        height: 1,
     }
 }

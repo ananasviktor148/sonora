@@ -5,7 +5,7 @@
 **Studio-Grade Hi-Res Audio Player for Windows & Android**
 
 [![Rust](https://img.shields.io/badge/Built%20in-Rust%202021-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/Release-v1.0.0-E45224?style=flat-square)](https://github.com/ananasviktor148/sonora/releases)
+[![Version](https://img.shields.io/badge/Release-v1.1.0-E45224?style=flat-square)](https://github.com/ananasviktor148/sonora/releases)
 [![Windows](https://img.shields.io/badge/Windows-x64%20Native-0078D6?style=flat-square&logo=windows)](https://github.com/ananasviktor148/sonora/releases)
 [![Android](https://img.shields.io/badge/Android-ARM64%20API%2026%2B-3DDC84?style=flat-square&logo=android)](https://github.com/ananasviktor148/sonora/releases)
 [![DSD](https://img.shields.io/badge/DSD-DSD64%20%E2%80%93%20DSD512%20%2B%20DoP%20v1.1-E85D04?style=flat-square)](#native-dsd-engine--dop-v11)
@@ -43,8 +43,8 @@ Inspired by Braun / Dieter Rams tactile industrial hardware, **Atelier R1** auto
   </tr>
 </table>
 
-### 02 · Upsampler & DSD — Quick Audio Profiles & Collapsible Pro Audio Engine
-Pick one of three one-click **Quick Audio Profiles** (*Bit-Perfect*, *Hi-Res Smooth*, or *Studio Max*) or adjust plain-English controls for **Upsampling**, **Auto-Level Volume** (`ITU-R BS.1770-4 / EBU R128`), and **DSD Playback**. Expand the **Advanced Audio Engine** drawer anytime for full control over integer-family (`2×/4×/8×`) and fixed rates up to **768 kHz** (**192 kHz** on Android), `64–512`-tap windowed-sinc filters, ultrasonic DSD LPF (`24–50 kHz`), bit-exact **DoP v1.1**, headroom trim, and target LUFS.
+### 02 · Upsampler, WASAPI Exclusive & DSD — Quick Profiles & Bit-Exact Output
+Pick one of three one-click **Quick Audio Profiles** (*Bit-Perfect*, *Hi-Res Smooth*, or *Studio Max*) or adjust plain-English controls for **Upsampling**, **Auto-Level Volume** (`ITU-R BS.1770-4 / EBU R128`), **DSD Playback**, and **Windows WASAPI Exclusive Mode (Bit-Exact)** for both PCM (`44.1 – 768 kHz`) and Direct DSD (**DoP v1.1**). Expand the **Advanced Audio Engine** drawer anytime for full control over integer-family (`2×/4×/8×`) and fixed rates up to **768 kHz** (**192 kHz** on Android), `64–512`-tap windowed-sinc filters, ultrasonic DSD LPF (`24–50 kHz`), headroom trim, and target LUFS.
 
 <p align="center">
   <img src="docs/images/upsampler-dsd.png" alt="Sonora Upsampler and DSD Engine" width="96%" />
@@ -133,9 +133,10 @@ Sonora processes audio through a lock-free, real-time 64-bit floating-point pipe
 - **Universal FFmpeg Fallback (Desktop)**: Automatically decodes `Opus`, `WavPack (.wv)`, `Monkey's Audio (.ape)`, `WMA`, `AC-3`, `DTS`, `TrueHD`, DST-compressed `DFF`, and media containers whenever `ffmpeg` is available on `PATH`.
 - **5 Built-In Studio Reference Tracks**: Playable out-of-the-box reference catalog (`192 kHz/24-bit`, `352.8 kHz/32-bit`, `DSD64`, `5.1 DSD128`, and `7.1` spatial mixes with synced lyrics) to test every DSP stage immediately.
 
-### 64-Bit Hi-Res Sinc Upsampler & Native DSD Engine
+### 64-Bit Hi-Res Sinc Upsampler, WASAPI Exclusive & Native DSD Engine
+- **Windows WASAPI Exclusive Mode (PCM & DoP v1.1)**: Event-driven `AUDCLNT_SHAREMODE_EXCLUSIVE` backend bypasses the Windows mixer completely, negotiates `32-bit` / `24-in-32 bit` / `24-bit` integer PCM, switches DAC hardware sample rates per track automatically (with XMOS/FiiO buffer-alignment retry), and safely falls back to Hi-Res PCM or Shared Mode if exclusive control is unavailable.
 - **Quick Profiles + Pro Engine**: Choose *Bit-Perfect*, *Hi-Res Smooth*, or *Studio Max* in one click, or open the **Advanced Audio Engine** drawer for `2×/4×/8×` integer oversampling, fixed rates up to `768 kHz`, `64–512`-tap Blackman-Harris 2 Cubic filters, selectable roll-off, headroom trim (`0` to `-6 dB`), and soft-clip peak limiting.
-- **Native DSD64 – DSD512 & DoP v1.1**: Direct `.dsf` / `.dff` decoding via byte-LUT linear-phase FIR decimation (`88.2 / 176.4 / 352.8 kHz DXD`), selectable ultrasonic LPF (`24–50 kHz`), `+6 dB` SACD gain compensation, and bit-exact **DoP v1.1** passthrough.
+- **Native DSD64 – DSD512 & DoP v1.1**: Direct `.dsf` / `.dff` decoding via byte-LUT linear-phase FIR decimation (`88.2 / 176.4 / 352.8 kHz DXD`), selectable ultrasonic LPF (`24–50 kHz`), `+6 dB` SACD gain compensation, and bit-exact **DoP v1.1** passthrough over WASAPI Exclusive Mode with phase-locked `0x69` DSD silence padding.
 
 ### Auto Adjust Playback Volume (AudioGate Loudness Engine)
 - Non-destructive **Off**, **Song**, and **Album** modes backed by **ITU-R BS.1770-4 / EBU R128** multi-channel K-weighted integrated loudness & peak analysis, embedded `REPLAYGAIN_*` / `R128_*` tag priority, `-1.0 dBFS` anti-clipping ceiling, click-free `45 ms` gain ramping, and persistent disk caching.
@@ -207,8 +208,8 @@ Prebuilt installers are published under **[GitHub Releases](https://github.com/a
 
 | Platform | Artifact | Notes |
 |---|---|---|
-| **Windows (x64)** | `Sonora-Setup-1.0.0-x64.exe` | Inno Setup 6 installer with Start Menu/Desktop shortcuts, optional Hi-Res file associations, and silent auto-update relaunch |
-| **Android (`arm64-v8a`)** | `Sonora-1.0.0-arm64.apk` | Android 8.0+ (API 26+), Atelier R1 Jetpack Compose UI + native `libsonora_core.so` engine |
+| **Windows (x64)** | `Sonora-Setup-1.1.0-x64.exe` | Inno Setup 6 installer with Atelier R1 hardware dial icon, Start Menu/Desktop shortcuts, optional Hi-Res file associations, and silent auto-update relaunch |
+| **Android (`arm64-v8a`)** | `Sonora-1.1.0-arm64.apk` | Android 8.0+ (API 26+), Atelier R1 Jetpack Compose UI + native `libsonora_core.so` engine |
 
 ---
 
@@ -223,7 +224,7 @@ To package the Windows installer with **Inno Setup 6**:
 ```bash
 iscc installer\SonoraSetup.iss
 ```
-Output: `dist/Sonora-Setup-1.0.0-x64.exe`.
+Output: `dist/Sonora-Setup-1.1.0-x64.exe`.
 
 ### Android APK (`arm64-v8a`)
 1. Install the Android ARM64 Rust target (`rustup target add aarch64-linux-android`), **JDK 17**, and the **Android SDK/NDK**.

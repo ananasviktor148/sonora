@@ -607,6 +607,30 @@ impl MultiChannelRouter {
         }
     }
 
+    /// DoP-safe channel mute/solo: replaces silenced channel frames with valid
+    /// alternating `0x056969` / `0xFA6969` DSD silence so the DAC never loses DoP lock.
+    pub fn apply_mute_solo_dop(planar: &mut [Vec<f32>], ms: &ChannelMuteSolo) {
+        let any_solo = ms.solo.iter().take(planar.len().min(8)).any(|&s| s);
+        for (ch, buf) in planar.iter_mut().enumerate() {
+            let silenced = if ch < 8 {
+                if any_solo {
+                    !ms.solo[ch]
+                } else {
+                    ms.muted[ch]
+                }
+            } else {
+                any_solo
+            };
+            if silenced {
+                for s in buf.iter_mut() {
+                    let v24 = crate::audio::dsd::f32_to_exact_dop_i24(*s);
+                    let is_fa = ((v24 >> 16) & 0xFF) == 0xFA;
+                    *s = crate::audio::dsd::dop_silence_f32(is_fa);
+                }
+            }
+        }
+    }
+
     /// Route/downmix planar source channels (`in_ch × frames`) into interleaved `f32`
     /// output samples matching `out_channels`, with headroom & optional soft clipping.
     #[allow(clippy::needless_range_loop)]

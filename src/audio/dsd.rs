@@ -569,6 +569,40 @@ impl DsdToPcmDecimator {
 
 // ── DoP v1.1 (DSD over PCM) Packer ───────────────────────────────────────────
 
+/// Convert a normalized `f32` DoP sample (`signed24 / 2^23`) back into its exact
+/// sign-extended 24-bit integer (`bits 23..16 = 0x05/0xFA`, `bits 15..0 = DSD bytes`).
+///
+/// IEEE-754 single precision represents all 24-bit signed integers divided by `2^23`
+/// with zero rounding loss, so `(s * 8_388_608.0).round() as i32` is 100% bit-exact.
+#[inline(always)]
+pub fn f32_to_exact_dop_i24(s: f32) -> i32 {
+    (s.clamp(-1.0, 1.0) * 8_388_608.0_f32)
+        .round()
+        .clamp(-8_388_608.0, 8_388_607.0) as i32
+}
+
+/// Convert a normalized `f32` DoP sample into a bit-exact 32-bit left-aligned PCM word
+/// (`[0x00, dsd_b1, dsd_b0, marker]` in little-endian memory).
+#[inline(always)]
+pub fn f32_to_exact_dop_i32(s: f32) -> i32 {
+    f32_to_exact_dop_i24(s) << 8
+}
+
+/// Pack a DoP v1.1 silent frame (`0x6969` alternating 1-bit silence) as sign-extended `i24`.
+/// `toggle == false` emits marker `0x05`; `toggle == true` emits marker `0xFA`.
+#[inline(always)]
+pub fn dop_silence_i24(toggle: bool) -> i32 {
+    let marker: u32 = if toggle { 0xFA } else { 0x05 };
+    let raw24: u32 = (marker << 16) | 0x6969;
+    ((raw24 << 8) as i32) >> 8
+}
+
+/// Pack a DoP v1.1 silent frame (`0x6969`) normalized to `f32` (`signed24 / 2^23`).
+#[inline(always)]
+pub fn dop_silence_f32(toggle: bool) -> f32 {
+    (dop_silence_i24(toggle) as f32) / 8_388_608.0
+}
+
 /// Packs raw DSD bitstream bytes into DoP v1.1 24-bit PCM samples normalized to `f32`
 /// (exact 24-bit integer round-trip in IEEE-754 single precision).
 pub struct DopPacker {
@@ -1284,5 +1318,75 @@ mod tests {
         assert!(r_peak < 0.05, "Right silence leakage too high: {}", r_peak);
 
         let _ = std::fs::remove_file(&dff_path);
+    }
+
+    #[test]
+    fn dop_i24_and_i32_wire_conversion_is_bit_exact() {
+        let mut packer = DopPacker::new(2_822_400, 2, false);
+        let test_pairs: &[(u8, u8)] = &[
+            (0x00, 0x00),
+            (0x69, 0x69),
+            (0xAB, 0xCD),
+            (0xFF, 0xFF),
+            (0x80, 0x01),
+            (0x7F, 0xFE),
+        ];
+        let mut l_bytes = Vec::new();
+        let mut r_bytes = Vec::new();
+        for &(b0, b1) in test_pairs {
+            l_bytes.push(b0);
+            l_bytes.push(b1);
+            r_bytes.push(b1);
+            r_bytes.push(b0);
+        }
+        let out = packer.process(&[l_bytes, r_bytes]);
+        assert_eq!(out[0].len(), test_pairs.len());
+
+        for (i, &(b0, b1)) in test_pairs.iter().enumerate() {
+            let expected_marker: u8 = if i % 2 == 0 { 0x05 } else { 0xFA };
+            let v24 = f32_to_exact_dop_i24(out[0][i]);
+            assert_eq!(((v24 >> 16) & 0xFF) as u8, expected_marker);
+            assert_eq!(((v24 >> 8) & 0xFF) as u8, b0);
+            assert_eq!((v24 & 0xFF) as u8, b1);
+
+            let word32 = f32_to_exact_dop_i32(out[0][i]).to_le_bytes();
+            assert_eq!(word32, [0x00, b1, b0, expected_marker]);
+        }
+
+        // Verify DoP silence helper emits exact alternating 0x056969 / 0xFA6969
+        assert_eq!(
+            f32_to_exact_dop_i32(dop_silence_f32(false)).to_le_bytes(),
+            [0x00, 0x69, 0x69, 0x05]
+        );
+        assert_eq!(
+            f32_to_exact_dop_i32(dop_silence_f32(true)).to_le_bytes(),
+            [0x00, 0x69, 0x69, 0xFA]
+        );
+    }
+
+    #[test]
+    fn dop_channel_mute_preserves_marker_cadence_with_dsd_silence() {
+        let mut packer = DopPacker::new(2_822_400, 2, false);
+        let mut planar = packer.process(&[
+            vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+            vec![0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x12, 0x34],
+        ]);
+        let mut ms = crate::audio::dsp::ChannelMuteSolo::default();
+        ms.muted[0] = true; // Mute Left channel only
+        crate::audio::dsp::MultiChannelRouter::apply_mute_solo_dop(&mut planar, &ms);
+
+        for f in 0..4 {
+            let expected_marker: u8 = if f % 2 == 0 { 0x05 } else { 0xFA };
+            // Muted L must carry valid DoP silence 0x6969 with intact alternating marker
+            assert_eq!(
+                f32_to_exact_dop_i32(planar[0][f]).to_le_bytes(),
+                [0x00, 0x69, 0x69, expected_marker]
+            );
+            // Unmuted R must keep its original marker & payload intact
+            assert_eq!(
+                f32_to_exact_dop_i32(planar[1][f]).to_le_bytes()[3],
+                expected_marker
+            );
+        }
     }
 }
