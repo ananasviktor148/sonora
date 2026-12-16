@@ -217,20 +217,38 @@ pub fn build_signal_path_str(
         }
     }
 
-    // Stage 5: Multi-Channel Router / Downmix
+    // Stage 5: Multi-Channel Upmix & Matrix Router
+    let upmixed_ch = if props.is_dop {
+        props.channels
+    } else {
+        config.multichannel.upmix_mode.target_channels(props.channels)
+    };
+    if !props.is_dop && upmixed_ch > props.channels {
+        stages.push(SignalPathStage {
+            title: "Channel Upmix".into(),
+            detail: format!(
+                "{} -> {} ({} · LFE {:.0} Hz)",
+                channel_layout_label(props.channels),
+                channel_layout_label(upmixed_ch),
+                config.multichannel.upmix_algorithm.label(),
+                config.multichannel.upmix_lfe_crossover_hz,
+            ),
+            lossless: false,
+        });
+    }
     if !props.is_dop
-        && (output_channels != props.channels
+        && (output_channels != upmixed_ch
             || config.multichannel.downmix_mode == DownmixMode::HeadphoneSpatial)
     {
         stages.push(SignalPathStage {
             title: "Channel Matrix".into(),
             detail: format!(
                 "{} -> {} ({})",
-                channel_layout_label(props.channels),
+                channel_layout_label(upmixed_ch),
                 channel_layout_label(output_channels),
                 config.multichannel.downmix_mode.label()
             ),
-            lossless: output_channels >= props.channels,
+            lossless: output_channels >= upmixed_ch,
         });
     }
 
@@ -302,6 +320,7 @@ pub fn build_signal_path_str(
         || (!props.is_dsd
             && config.upsample_mode == UpsampleMode::Bypass
             && output_rate == props.source_sample_rate
+            && upmixed_ch == props.channels
             && output_channels == props.channels
             && !config.eq.enabled
             && active_dsp_plugins.is_empty()
@@ -333,12 +352,14 @@ mod desktop {
         is_ffmpeg_available, open_decoder, probe_track_info, StreamProperties, StreamingDecoder,
         TrackInfo,
     };
-    use crate::audio::dsd::{f32_to_exact_dop_i32, dop_silence_f32};
+    use crate::audio::dsd::{default_channel_labels, dop_silence_f32, f32_to_exact_dop_i32};
     use crate::audio::dsp::{ChannelMuteSolo, MultiChannelRouter, StreamingUpsampler, TenBandEq};
     use crate::audio::ringbuf::{AudioRingBuffer, VisualizerTap};
     #[cfg(target_os = "windows")]
     use crate::audio::wasapi_exclusive::WasapiExclusiveStream;
-    use crate::config::{AppConfig, AutoVolumeMode, DownmixMode, DsdOutputMode, DsdSettings};
+    use crate::config::{
+        AppConfig, AutoVolumeMode, DownmixMode, DsdOutputMode, DsdSettings, UpmixMode,
+    };
     use crate::plugins::PluginDspChain;
 
     #[derive(Debug, Clone)]
@@ -385,6 +406,8 @@ mod desktop {
         pub output_sample_rate: u32,
         pub rate_clamped: bool,
         pub source_channels: u16,
+        pub active_channels: u16,
+        pub active_channel_labels: Vec<String>,
         pub output_channels: u16,
         pub output_format_label: String,
         pub output_device_name: String,
@@ -393,6 +416,7 @@ mod desktop {
         pub is_dop: bool,
         pub is_exclusive: bool,
         pub upsampled: bool,
+        pub upmixed: bool,
         pub downmixed: bool,
         pub auto_volume: AutoVolumeStatus,
         pub error_message: Option<String>,
@@ -410,6 +434,8 @@ mod desktop {
                 output_sample_rate: 0,
                 rate_clamped: false,
                 source_channels: 0,
+                active_channels: 0,
+                active_channel_labels: Vec::new(),
                 output_channels: 0,
                 output_format_label: String::new(),
                 output_device_name: String::new(),
@@ -418,6 +444,7 @@ mod desktop {
                 is_dop: false,
                 is_exclusive: false,
                 upsampled: false,
+                upmixed: false,
                 downmixed: false,
                 auto_volume: AutoVolumeStatus::default(),
                 error_message: None,
@@ -811,7 +838,7 @@ fn choose_output_config(
         if scratch.len() < data.len() {
             scratch.resize(data.len(), 0.0);
         }
-        let got = ring.pop(&mut scratch[..data.len()]);
+        let got = ring.pop_frames(&mut scratch[..data.len()], channels);
         if is_dop {
             let got_frames = got / channels;
             let got_aligned = got_frames * channels;
@@ -1093,9 +1120,10 @@ fn audio_worker_loop(
 
             // First push any leftover interleaved samples from previous chunk
             if pipe.pending_offset < pipe.pending_interleaved.len() {
-                let written = pipe
-                    .ring
-                    .push(&pipe.pending_interleaved[pipe.pending_offset..]);
+                let written = pipe.ring.push_frames(
+                    &pipe.pending_interleaved[pipe.pending_offset..],
+                    pipe.output_channels as usize,
+                );
                 pipe.pending_offset += written;
                 if pipe.pending_offset < pipe.pending_interleaved.len() {
                     thread::sleep(Duration::from_millis(2));
@@ -1118,16 +1146,14 @@ fn audio_worker_loop(
 
             match next {
                 Ok(Some(mut planar)) => {
-                    // 1. Apply per-channel mute/solo (preserving valid DoP markers when in DoP mode)
-                    // 2. Tap real-time visualizer & per-channel VU meters (skip raw 0x05/0xFA DoP packets)
+                    // 1. Tap real-time FFT spectrum at native source rate (skip raw 0x05/0xFA DoP packets)
                     if pipe.props.is_dop {
                         MultiChannelRouter::apply_mute_solo_dop(&mut planar, &mute_solo);
                     } else {
-                        MultiChannelRouter::apply_mute_solo(&mut planar, &mute_solo);
                         visualizer.push_planar(&planar);
                     }
 
-                    // 3. Optional audiophile upsampling / rate adaptation
+                    // 2. Optional audiophile upsampling / rate adaptation
                     let mut processed = if let Some(ref mut up) = pipe.upsampler {
                         match up.process(&planar) {
                             Ok(resampled) => resampled,
@@ -1144,7 +1170,7 @@ fn audio_worker_loop(
                         continue;
                     }
 
-                    // 4. Optional 10-band 64-bit EQ + Custom DSP Plugin Chain (bypassed in DoP mode)
+                    // 3. Optional 64-bit EQ + Custom DSP Plugin Chain + Multi-Channel Upmix + Live Meters
                     if !pipe.props.is_dop {
                         pipe.eq
                             .update(pipe.output_rate, processed.len(), &config.eq);
@@ -1154,9 +1180,25 @@ fn audio_worker_loop(
                             pipe.output_rate,
                             &config.plugins,
                         );
+                        let upmix_active = config.multichannel.upmix_mode != UpmixMode::Off;
+                        if upmix_active {
+                            processed = pipe.router.upmix_planar(
+                                &processed,
+                                pipe.output_rate,
+                                &config.multichannel,
+                            );
+                        }
+                        let has_mute_solo = mute_solo.muted.iter().any(|&m| m)
+                            || mute_solo.solo.iter().any(|&s| s);
+                        if has_mute_solo {
+                            MultiChannelRouter::apply_mute_solo(&mut processed, &mute_solo);
+                        }
+                        if upmix_active || has_mute_solo {
+                            visualizer.push_meters(&processed);
+                        }
                     }
 
-                    // 5. Multi-channel routing / ITU-R BS.775 downmix / Crossfeed / Headroom
+                    // 4. Multi-channel routing / ITU-R BS.775 downmix / Crossfeed / Headroom
                     let interleaved = pipe.router.mix_to_interleaved(
                         &processed,
                         pipe.output_channels as usize,
@@ -1166,8 +1208,10 @@ fn audio_worker_loop(
                         pipe.props.is_dop,
                     );
 
-                    // 6. Push into lock-free ring buffer
-                    let written = pipe.ring.push(&interleaved);
+                    // 5. Push into lock-free ring buffer (frame-aligned for all channel counts)
+                    let written = pipe
+                        .ring
+                        .push_frames(&interleaved, pipe.output_channels as usize);
                     if written < interleaved.len() {
                         pipe.pending_interleaved = interleaved;
                         pipe.pending_offset = written;
@@ -1185,6 +1229,14 @@ fn audio_worker_loop(
                                         pipe.output_rate,
                                         &config.plugins,
                                     );
+                                    if config.multichannel.upmix_mode != UpmixMode::Off {
+                                        tail = pipe.router.upmix_planar(
+                                            &tail,
+                                            pipe.output_rate,
+                                            &config.multichannel,
+                                        );
+                                    }
+                                    MultiChannelRouter::apply_mute_solo(&mut tail, &mute_solo);
                                 }
                                 let interleaved = pipe.router.mix_to_interleaved(
                                     &tail,
@@ -1194,7 +1246,9 @@ fn audio_worker_loop(
                                     config.soft_clip,
                                     pipe.props.is_dop,
                                 );
-                                let written = pipe.ring.push(&interleaved);
+                                let written = pipe
+                                    .ring
+                                    .push_frames(&interleaved, pipe.output_channels as usize);
                                 if written < interleaved.len() {
                                     pipe.pending_interleaved = interleaved;
                                     pipe.pending_offset = written;
@@ -1409,7 +1463,8 @@ fn handle_command(
                 || config.filter_rolloff != new_cfg.filter_rolloff
                 || config.dsd != new_cfg.dsd
                 || config.wasapi_exclusive != new_cfg.wasapi_exclusive
-                || config.multichannel.downmix_mode != new_cfg.multichannel.downmix_mode;
+                || config.multichannel.downmix_mode != new_cfg.multichannel.downmix_mode
+                || config.multichannel.upmix_mode != new_cfg.multichannel.upmix_mode;
 
             *config = *new_cfg;
             ctrl.soft_clip.store(config.soft_clip, Ordering::Relaxed);
@@ -1617,9 +1672,10 @@ fn open_and_start_pipeline(
     #[cfg(target_os = "windows")]
     if exclusive_open.is_none() && !props.is_dop && config.wasapi_exclusive {
         let pcm_desired_rate = config.upsample_mode.resolve_rate(props.decoded_sample_rate);
+        let logical_ch = config.multichannel.upmix_mode.target_channels(props.channels);
         let pcm_desired_ch: u16 = match config.multichannel.downmix_mode {
             DownmixMode::StereoItu | DownmixMode::HeadphoneSpatial => 2,
-            DownmixMode::Auto | DownmixMode::NativePassthrough => props.channels,
+            DownmixMode::Auto | DownmixMode::NativePassthrough => logical_ch,
         };
         let ring_samples = ((pcm_desired_rate.max(192_000) as usize)
             * (pcm_desired_ch.max(2) as usize)
@@ -1751,10 +1807,16 @@ fn open_and_start_pipeline(
                 config.upsample_mode.resolve_rate(props.decoded_sample_rate)
             };
 
+            let logical_ch = if props.is_dop {
+                props.channels
+            } else {
+                config.multichannel.upmix_mode.target_channels(props.channels)
+            };
+
             let chosen = choose_output_config(
                 &device,
                 desired_rate,
-                props.channels,
+                logical_ch,
                 config.multichannel.downmix_mode,
                 props.is_dop,
             )?;
@@ -1839,8 +1901,19 @@ fn open_and_start_pipeline(
         &plugin_chain.active_names(),
     );
 
+    let active_channels = if props.is_dop {
+        props.channels
+    } else {
+        config.multichannel.upmix_mode.target_channels(props.channels)
+    };
+    let upmixed = !props.is_dop && active_channels > props.channels;
+    let active_channel_labels = if upmixed {
+        default_channel_labels(active_channels)
+    } else {
+        props.channel_labels.clone()
+    };
     let upsampled = !props.is_dop && output_rate > props.decoded_sample_rate;
-    let downmixed = !props.is_dop && output_channels < props.channels;
+    let downmixed = !props.is_dop && output_channels < active_channels;
     let rate_clamped =
         !props.is_dop && config.upsample_mode != UpsampleMode::Bypass && desired_rate > output_rate;
 
@@ -1857,6 +1930,8 @@ fn open_and_start_pipeline(
         output_sample_rate: output_rate,
         rate_clamped,
         source_channels: props.channels,
+        active_channels,
+        active_channel_labels,
         output_channels,
         output_format_label: output_format_label.clone(),
         output_device_name: device_name.clone(),
@@ -1865,6 +1940,7 @@ fn open_and_start_pipeline(
         is_dop: props.is_dop,
         is_exclusive,
         upsampled,
+        upmixed,
         downmixed,
         auto_volume: initial_av,
         error_message: dop_fallback_notice,

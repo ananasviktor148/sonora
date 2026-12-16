@@ -42,10 +42,17 @@ impl AudioRingBuffer {
 
     /// Push interleaved samples from the producer thread. Returns number of samples written.
     pub fn push(&self, samples: &[f32]) -> usize {
+        self.push_frames(samples, 1)
+    }
+
+    /// Push whole interleaved frames (`channels` samples per frame) so multi-channel
+    /// streams (e.g. 5.1 / 6ch where power-of-two capacity % 6 != 0) can never split a frame.
+    pub fn push_frames(&self, samples: &[f32], channels: usize) -> usize {
+        let ch = channels.max(1);
         let w = self.write_pos.load(Ordering::Relaxed);
         let r = self.read_pos.load(Ordering::Acquire);
         let avail = self.capacity().saturating_sub(w.wrapping_sub(r));
-        let count = samples.len().min(avail);
+        let count = (samples.len().min(avail) / ch) * ch;
 
         for (i, &s) in samples[..count].iter().enumerate() {
             let idx = (w.wrapping_add(i)) & self.mask;
@@ -60,10 +67,17 @@ impl AudioRingBuffer {
     /// Pop interleaved samples from the consumer (audio callback) thread.
     /// Returns the number of samples actually read.
     pub fn pop(&self, out: &mut [f32]) -> usize {
+        self.pop_frames(out, 1)
+    }
+
+    /// Pop whole interleaved frames (`channels` samples per frame) to guarantee
+    /// channel order can never drift after a buffer underrun.
+    pub fn pop_frames(&self, out: &mut [f32], channels: usize) -> usize {
+        let ch = channels.max(1);
         let r = self.read_pos.load(Ordering::Relaxed);
         let w = self.write_pos.load(Ordering::Acquire);
         let avail = w.wrapping_sub(r);
-        let count = out.len().min(avail);
+        let count = (out.len().min(avail) / ch) * ch;
 
         for (i, dst) in out[..count].iter_mut().enumerate() {
             let idx = (r.wrapping_add(i)) & self.mask;
@@ -109,8 +123,8 @@ impl VisualizerTap {
         }
     }
 
-    /// Push a chunk of planar multi-channel audio samples (called on DSP thread).
-    pub fn push_planar(&self, channels: &[Vec<f32>]) {
+    /// Update only per-channel peak/RMS meters (used after multi-channel upmix & mute/solo).
+    pub fn push_meters(&self, channels: &[Vec<f32>]) {
         let ch_count = channels.len();
         if ch_count == 0 {
             return;
@@ -123,7 +137,6 @@ impl VisualizerTap {
         self.active_channels
             .store(ch_count.min(MAX_METER_CHANNELS), Ordering::Relaxed);
 
-        // Update per-channel peak and RMS
         for ch in 0..MAX_METER_CHANNELS {
             if let Some(samples) = channels.get(ch) {
                 let mut peak = 0.0f32;
@@ -143,6 +156,20 @@ impl VisualizerTap {
                 self.channel_rms[ch].store(0, Ordering::Relaxed);
             }
         }
+    }
+
+    /// Push a chunk of planar multi-channel audio samples (called on DSP thread).
+    pub fn push_planar(&self, channels: &[Vec<f32>]) {
+        let ch_count = channels.len();
+        if ch_count == 0 {
+            return;
+        }
+        let frames = channels[0].len();
+        if frames == 0 {
+            return;
+        }
+
+        self.push_meters(channels);
 
         // Push mono mix into FFT ring
         let inv_ch = 1.0 / (ch_count as f32);
@@ -221,5 +248,18 @@ mod tests {
         assert!((out2[0] - 0.500).abs() < 1e-6);
         assert!((out2[200] - 0.0).abs() < 1e-6);
         assert!((out2[899] - 0.699).abs() < 1e-6);
+
+        // Verify 6-channel (5.1) frame alignment across power-of-two capacity (1024 % 6 == 4)
+        let rb6 = AudioRingBuffer::new(1024);
+        let input6: Vec<f32> = (0..1200).map(|i| (i % 6) as f32).collect();
+        let written = rb6.push_frames(&input6, 6);
+        assert_eq!(written % 6, 0);
+        assert_eq!(written, 1020);
+        let mut out6 = vec![0.0f32; 1200];
+        let read = rb6.pop_frames(&mut out6, 6);
+        assert_eq!(read, 1020);
+        for (i, &v) in out6[..read].iter().enumerate() {
+            assert_eq!(v, (i % 6) as f32);
+        }
     }
 }

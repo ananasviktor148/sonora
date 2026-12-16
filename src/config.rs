@@ -191,7 +191,66 @@ impl DownmixMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UpmixMode {
+    #[default]
+    Off,
+    Quad40,
+    Surround51,
+    Surround71,
+}
+
+impl UpmixMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Off => "Off (Source Channels)",
+            Self::Quad40 => "4.0 Quad",
+            Self::Surround51 => "5.1 Surround",
+            Self::Surround71 => "7.1 Surround",
+        }
+    }
+
+    pub fn short_label(&self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Quad40 => "4.0",
+            Self::Surround51 => "5.1",
+            Self::Surround71 => "7.1",
+        }
+    }
+
+    /// Resolve effective channel count after upmixing (never downmixes).
+    pub fn target_channels(&self, source_channels: u16) -> u16 {
+        let min_ch = match self {
+            Self::Off => 0,
+            Self::Quad40 => 4,
+            Self::Surround51 => 6,
+            Self::Surround71 => 8,
+        };
+        source_channels.max(min_ch)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UpmixAlgorithm {
+    #[default]
+    StudioSurround,
+    ConcertHall,
+    MultiStereo,
+}
+
+impl UpmixAlgorithm {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::StudioSurround => "Studio Surround (M/S Matrix)",
+            Self::ConcertHall => "Concert Hall Ambience",
+            Self::MultiStereo => "Multi-Channel Stereo",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MultiChannelSettings {
     pub downmix_mode: DownmixMode,
     pub include_lfe_in_downmix: bool,
@@ -199,6 +258,16 @@ pub struct MultiChannelSettings {
     pub center_gain_db: f32,
     pub surround_gain_db: f32,
     pub crossfeed_amount: f32,
+    pub upmix_mode: UpmixMode,
+    pub upmix_algorithm: UpmixAlgorithm,
+    /// 0.0 = focus correlated center tightly in FC; 1.0 = keep wide stereo front stage.
+    pub upmix_center_width: f32,
+    /// Surround channel level trim in dB (-12.0 to +3.0).
+    pub upmix_surround_level_db: f32,
+    /// Linkwitz-Riley 24 dB/oct subwoofer low-pass crossover frequency (40 – 160 Hz).
+    pub upmix_lfe_crossover_hz: f32,
+    /// Acoustic Haas delay applied to rear surrounds (0.0 – 25.0 ms).
+    pub upmix_surround_delay_ms: f32,
 }
 
 impl Default for MultiChannelSettings {
@@ -210,6 +279,12 @@ impl Default for MultiChannelSettings {
             center_gain_db: -3.0,
             surround_gain_db: -3.0,
             crossfeed_amount: 0.25,
+            upmix_mode: UpmixMode::Off,
+            upmix_algorithm: UpmixAlgorithm::StudioSurround,
+            upmix_center_width: 0.35,
+            upmix_surround_level_db: -3.0,
+            upmix_lfe_crossover_hz: 80.0,
+            upmix_surround_delay_ms: 12.0,
         }
     }
 }
@@ -589,6 +664,12 @@ pub struct AutoUpdateSettings {
     pub skipped_version: Option<String>,
     /// Unix timestamp (seconds) of the last completed update check.
     pub last_checked_unix: u64,
+    /// Last Sonora version for which post-update patch notes were shown (e.g. "1.2.0").
+    pub last_seen_version: Option<String>,
+    /// Cached release notes saved right before launching an in-app update installer.
+    pub pending_patch_notes_version: Option<String>,
+    pub pending_patch_notes_title: Option<String>,
+    pub pending_patch_notes_body: Option<String>,
 }
 
 impl Default for AutoUpdateSettings {
@@ -598,6 +679,10 @@ impl Default for AutoUpdateSettings {
             auto_download: true,
             skipped_version: None,
             last_checked_unix: 0,
+            last_seen_version: None,
+            pending_patch_notes_version: None,
+            pending_patch_notes_title: None,
+            pending_patch_notes_body: None,
         }
     }
 }

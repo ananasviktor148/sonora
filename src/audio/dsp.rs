@@ -8,7 +8,7 @@ use rubato::{
 use crate::audio::ringbuf::VISUALIZER_FFT_SIZE;
 use crate::config::{
     DownmixMode, EqChannelTarget, EqFilterType, EqSettings, FilterRolloff, MultiChannelSettings,
-    ResamplerQuality, EQ_FREQUENCIES,
+    ResamplerQuality, UpmixAlgorithm, UpmixMode, EQ_FREQUENCIES,
 };
 
 // ── 1. High-Precision Streaming Upsampler / Resampler (64-bit float internal) ──
@@ -568,11 +568,29 @@ pub struct ChannelMuteSolo {
     pub solo: [bool; 8],
 }
 
-#[derive(Default)]
 pub struct MultiChannelRouter {
     /// Simple 1-pole low-pass crossfeed filter state for Headphone Spatial mode
     xf_l: f32,
     xf_r: f32,
+    /// 64-bit Upmixer DSP state (LR4 LFE crossover, band-limited surrounds & Haas delay lines)
+    upmix_fs: u32,
+    upmix_lfe_hz: f32,
+    upmix_algo: UpmixAlgorithm,
+    lfe_lp1: Biquad,
+    lfe_lp2: Biquad,
+    sur_hp_l: Biquad,
+    sur_hp_r: Biquad,
+    sur_lp_l: Biquad,
+    sur_lp_r: Biquad,
+    delay_l: Vec<f32>,
+    delay_r: Vec<f32>,
+    delay_pos: usize,
+}
+
+impl Default for MultiChannelRouter {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MultiChannelRouter {
@@ -580,12 +598,243 @@ impl MultiChannelRouter {
         Self {
             xf_l: 0.0,
             xf_r: 0.0,
+            upmix_fs: 0,
+            upmix_lfe_hz: 0.0,
+            upmix_algo: UpmixAlgorithm::StudioSurround,
+            lfe_lp1: Biquad::default(),
+            lfe_lp2: Biquad::default(),
+            sur_hp_l: Biquad::default(),
+            sur_hp_r: Biquad::default(),
+            sur_lp_l: Biquad::default(),
+            sur_lp_r: Biquad::default(),
+            delay_l: Vec::new(),
+            delay_r: Vec::new(),
+            delay_pos: 0,
         }
     }
 
     pub fn reset(&mut self) {
         self.xf_l = 0.0;
         self.xf_r = 0.0;
+        self.lfe_lp1.reset();
+        self.lfe_lp2.reset();
+        self.sur_hp_l.reset();
+        self.sur_hp_r.reset();
+        self.sur_lp_l.reset();
+        self.sur_lp_r.reset();
+        self.delay_l.fill(0.0);
+        self.delay_r.fill(0.0);
+        self.delay_pos = 0;
+    }
+
+    fn sync_upmix_filters(&mut self, sample_rate: u32, settings: &MultiChannelSettings) {
+        let sr = sample_rate.max(8_000);
+        let lfe_hz = settings.upmix_lfe_crossover_hz.clamp(40.0, 160.0);
+        let algo = settings.upmix_algorithm;
+        let max_delay_len = ((sr as f64 * 0.045).ceil() as usize).max(64);
+
+        if self.delay_l.len() != max_delay_len {
+            self.delay_l = vec![0.0f32; max_delay_len];
+            self.delay_r = vec![0.0f32; max_delay_len];
+            self.delay_pos = 0;
+        }
+
+        if self.upmix_fs != sr
+            || (self.upmix_lfe_hz - lfe_hz).abs() > 0.25
+            || self.upmix_algo != algo
+        {
+            let fs = sr as f64;
+            let q_butter = std::f64::consts::FRAC_1_SQRT_2;
+            // Cascaded 2nd-order Butterworth = 24 dB/oct Linkwitz-Riley (LR4) LFE crossover
+            self.lfe_lp1.set_low_pass(fs, lfe_hz as f64, q_butter);
+            self.lfe_lp2.set_low_pass(fs, lfe_hz as f64, q_butter);
+
+            let (sur_hp, sur_lp) = match algo {
+                UpmixAlgorithm::StudioSurround => (100.0, 7_000.0),
+                UpmixAlgorithm::ConcertHall => (90.0, 5_500.0),
+                UpmixAlgorithm::MultiStereo => (20.0, fs * 0.49),
+            };
+            self.sur_hp_l.set_high_pass(fs, sur_hp, q_butter);
+            self.sur_hp_r.set_high_pass(fs, sur_hp, q_butter);
+            self.sur_lp_l.set_low_pass(fs, sur_lp, q_butter);
+            self.sur_lp_r.set_low_pass(fs, sur_lp, q_butter);
+
+            self.upmix_fs = sr;
+            self.upmix_lfe_hz = lfe_hz;
+            self.upmix_algo = algo;
+        }
+    }
+
+    /// Psychoacoustic 64-bit multi-channel upmixer (`1.0/2.0 -> 4.0 / 5.1 / 7.1`, and `5.1 -> 7.1`).
+    ///
+    /// Uses constant-power Mid/Side center extraction (`FC`), cascaded 24 dB/oct Linkwitz-Riley
+    /// subwoofer bass management (`LFE`), band-limited decorrelated surrounds (`SL/SR`), and
+    /// sample-accurate Haas delay lines (`BL/BR`) so the front soundstage stays razor-focused.
+    #[allow(clippy::needless_range_loop)]
+    pub fn upmix_planar(
+        &mut self,
+        planar: &[Vec<f32>],
+        sample_rate: u32,
+        settings: &MultiChannelSettings,
+    ) -> Vec<Vec<f32>> {
+        let in_ch = planar.len();
+        if in_ch == 0 {
+            return Vec::new();
+        }
+        let target_ch = settings.upmix_mode.target_channels(in_ch as u16) as usize;
+        if settings.upmix_mode == UpmixMode::Off || target_ch <= in_ch {
+            return planar.to_vec();
+        }
+        let frames = planar[0].len();
+        if frames == 0 {
+            return vec![Vec::new(); target_ch];
+        }
+
+        self.sync_upmix_filters(sample_rate, settings);
+
+        let dlen = self.delay_l.len();
+        let base_delay_ms = match settings.upmix_algorithm {
+            UpmixAlgorithm::ConcertHall => settings.upmix_surround_delay_ms.clamp(0.0, 25.0) + 4.0,
+            _ => settings.upmix_surround_delay_ms.clamp(0.0, 25.0),
+        };
+        let side_delay = ((sample_rate as f32 * base_delay_ms / 1000.0).round() as usize)
+            .min(dlen.saturating_sub(2));
+        let back_delay = ((sample_rate as f32 * (base_delay_ms + 6.0) / 1000.0).round() as usize)
+            .min(dlen.saturating_sub(2));
+
+        let sur_gain = db_to_lin(settings.upmix_surround_level_db.clamp(-12.0, 3.0));
+        let cw = settings.upmix_center_width.clamp(0.0, 1.0);
+
+        // Case 1: Native 5.1 -> 7.1 surround expansion (FL, FR, FC, LFE preserved 1:1)
+        if in_ch == 6 && target_ch == 8 {
+            let mut out = vec![vec![0.0f32; frames]; 8];
+            out[0].copy_from_slice(&planar[0]);
+            out[1].copy_from_slice(&planar[1]);
+            out[2].copy_from_slice(&planar[2]);
+            out[3].copy_from_slice(&planar[3]);
+            let back_extra = ((sample_rate as f32 * 0.006).round() as usize)
+                .min(dlen.saturating_sub(2));
+            for f in 0..frames {
+                let in_sl = planar[4][f];
+                let in_sr = planar[5][f];
+                self.delay_l[self.delay_pos] = in_sl;
+                self.delay_r[self.delay_pos] = in_sr;
+                let back_idx = (self.delay_pos + dlen - back_extra) % dlen;
+                let d_sl = self.delay_l[back_idx];
+                let d_sr = self.delay_r[back_idx];
+                self.delay_pos = (self.delay_pos + 1) % dlen;
+
+                // 7.1 layout: FL(0), FR(1), FC(2), LFE(3), BL(4), BR(5), SL(6), SR(7)
+                out[6][f] = in_sl * 0.78;
+                out[7][f] = in_sr * 0.78;
+                out[4][f] = (d_sl * 0.76 - d_sr * 0.14) * sur_gain.min(1.0);
+                out[5][f] = (d_sr * 0.76 - d_sl * 0.14) * sur_gain.min(1.0);
+            }
+            return out;
+        }
+
+        // Case 2: 1.0 / 2.0 / 4.0 -> 4.0 Quad, 5.1 Surround, or 7.1 Surround
+        let mut out = vec![vec![0.0f32; frames]; target_ch];
+        let is_multi_stereo = settings.upmix_algorithm == UpmixAlgorithm::MultiStereo;
+        let is_concert = settings.upmix_algorithm == UpmixAlgorithm::ConcertHall;
+
+        for f in 0..frames {
+            let l = planar[0][f];
+            let r = if in_ch >= 2 { planar[1][f] } else { l };
+            let mid = 0.5 * (l + r);
+            let side = 0.5 * (l - r);
+
+            // 24 dB/oct Linkwitz-Riley LFE channel
+            let lfe = self.lfe_lp2.process(self.lfe_lp1.process(mid as f64)) as f32;
+
+            // Energy-conserving front / center extraction
+            let (fl, fr, fc) = if target_ch == 4 {
+                (l, r, 0.0)
+            } else if is_multi_stereo {
+                let c_amt = (1.0 - cw * 0.5) * 0.65;
+                (l, r, mid * c_amt)
+            } else {
+                let c_amt = 1.0 - cw * 0.85;
+                let fc_val = mid * c_amt * std::f32::consts::FRAC_1_SQRT_2;
+                let steer = mid * (c_amt * 0.52);
+                (l - steer, r - steer, fc_val)
+            };
+
+            // Surround ambience extraction + band-limiting + Haas delay
+            let (raw_sl, raw_sr) = if in_ch == 4 {
+                (planar[2][f], planar[3][f])
+            } else if is_multi_stereo {
+                (l, r)
+            } else if is_concert {
+                (
+                    side * 1.05 + l * 0.35 - r * 0.15,
+                    -side * 1.05 + r * 0.35 - l * 0.15,
+                )
+            } else {
+                (side * 0.88 + l * 0.24, -side * 0.88 + r * 0.24)
+            };
+
+            let filt_sl = if is_multi_stereo {
+                raw_sl
+            } else {
+                self.sur_lp_l.process(self.sur_hp_l.process(raw_sl as f64)) as f32
+            };
+            let filt_sr = if is_multi_stereo {
+                raw_sr
+            } else {
+                self.sur_lp_r.process(self.sur_hp_r.process(raw_sr as f64)) as f32
+            };
+
+            self.delay_l[self.delay_pos] = filt_sl;
+            self.delay_r[self.delay_pos] = filt_sr;
+            let side_idx = (self.delay_pos + dlen - side_delay) % dlen;
+            let back_idx = (self.delay_pos + dlen - back_delay) % dlen;
+            let sl_del = self.delay_l[side_idx] * sur_gain;
+            let sr_del = self.delay_r[side_idx] * sur_gain;
+            let bl_del = self.delay_l[back_idx] * sur_gain;
+            let br_del = self.delay_r[back_idx] * sur_gain;
+            self.delay_pos = (self.delay_pos + 1) % dlen;
+
+            match target_ch {
+                4 => {
+                    // 4.0 Quad: FL, FR, SL, SR
+                    out[0][f] = fl;
+                    out[1][f] = fr;
+                    out[2][f] = sl_del;
+                    out[3][f] = sr_del;
+                }
+                6 => {
+                    // 5.1: FL, FR, FC, LFE, SL, SR
+                    out[0][f] = fl;
+                    out[1][f] = fr;
+                    out[2][f] = fc;
+                    out[3][f] = lfe;
+                    out[4][f] = sl_del;
+                    out[5][f] = sr_del;
+                }
+                _ => {
+                    // 7.1: FL(0), FR(1), FC(2), LFE(3), BL(4), BR(5), SL(6), SR(7)
+                    out[0][f] = fl;
+                    out[1][f] = fr;
+                    out[2][f] = fc;
+                    out[3][f] = lfe;
+                    out[6][f] = sl_del * 0.80;
+                    out[7][f] = sr_del * 0.80;
+                    out[4][f] = if is_multi_stereo {
+                        bl_del * 0.80
+                    } else {
+                        bl_del * 0.78 - br_del * 0.14
+                    };
+                    out[5][f] = if is_multi_stereo {
+                        br_del * 0.80
+                    } else {
+                        br_del * 0.78 - bl_del * 0.14
+                    };
+                }
+            }
+        }
+
+        out
     }
 
     /// Apply per-channel mute/solo directly to source planar buffers (before metering/downmix).
@@ -1157,5 +1406,126 @@ mod tests {
             "Expected ~+6 dB at 1 kHz, got {:.2} dB",
             gain_db
         );
+    }
+
+    #[test]
+    fn upmix_stereo_to_51_extracts_center_lfe_and_surrounds() {
+        let mut router = MultiChannelRouter::new();
+        let settings = MultiChannelSettings {
+            upmix_mode: UpmixMode::Surround51,
+            upmix_algorithm: UpmixAlgorithm::StudioSurround,
+            upmix_center_width: 0.1,
+            upmix_surround_level_db: 0.0,
+            upmix_lfe_crossover_hz: 80.0,
+            upmix_surround_delay_ms: 8.0,
+            ..Default::default()
+        };
+
+        let fs = 48_000.0f32;
+        let n = 4096usize;
+        let mut left = vec![0.0f32; n];
+        let mut right = vec![0.0f32; n];
+        for i in 0..n {
+            let t = i as f32 / fs;
+            // In-phase 50 Hz sub-bass + in-phase 1 kHz center vocal + out-of-phase 600 Hz ambience
+            let sub = (2.0 * std::f32::consts::PI * 50.0 * t).sin() * 0.4;
+            let vocal = (2.0 * std::f32::consts::PI * 1000.0 * t).sin() * 0.35;
+            let amb = (2.0 * std::f32::consts::PI * 600.0 * t).sin() * 0.25;
+            left[i] = sub + vocal + amb;
+            right[i] = sub + vocal - amb;
+        }
+
+        let up = router.upmix_planar(&[left, right], 48_000, &settings);
+        assert_eq!(up.len(), 6);
+        let rms = |buf: &[f32]| -> f32 {
+            (buf[1024..].iter().map(|s| s * s).sum::<f32>() / (buf.len() - 1024) as f32).sqrt()
+        };
+        assert!(rms(&up[2]) > 0.20, "FC should extract strong correlated vocal/bass");
+        assert!(rms(&up[3]) > 0.20, "LFE should extract strong 50 Hz sub-bass");
+        assert!(rms(&up[4]) > 0.12, "SL should extract strong out-of-phase ambience");
+        assert!(rms(&up[5]) > 0.12, "SR should extract strong out-of-phase ambience");
+    }
+
+    #[test]
+    fn upmix_51_to_71_and_stereo_to_71_produce_8_channels() {
+        let mut router = MultiChannelRouter::new();
+        let settings = MultiChannelSettings {
+            upmix_mode: UpmixMode::Surround71,
+            upmix_algorithm: UpmixAlgorithm::ConcertHall,
+            ..Default::default()
+        };
+
+        let stereo = vec![vec![0.25f32; 2048], vec![-0.25f32; 2048]];
+        let out71 = router.upmix_planar(&stereo, 48_000, &settings);
+        assert_eq!(out71.len(), 8);
+        assert!(out71[6].iter().any(|&v| v.abs() > 0.05), "SL active in 7.1");
+        assert!(out71[4].iter().any(|&v| v.abs() > 0.05), "BL active in 7.1");
+
+        router.reset();
+        let in51 = vec![
+            vec![0.2f32; 1024],
+            vec![0.2f32; 1024],
+            vec![0.3f32; 1024],
+            vec![0.1f32; 1024],
+            vec![0.4f32; 1024],
+            vec![-0.4f32; 1024],
+        ];
+        let out_from_51 = router.upmix_planar(&in51, 48_000, &settings);
+        assert_eq!(out_from_51.len(), 8);
+        assert!((out_from_51[2][500] - 0.3).abs() < 1e-5, "Native FC preserved");
+        assert!(out_from_51[4].iter().any(|&v| v.abs() > 0.1), "BL derived from SL/SR");
+    }
+
+    #[test]
+    fn upsampler_thd_check() {
+        // Verify 1 kHz sine through 44.1 -> 384 kHz has ultra-low distortion across multiple chunks
+        let mut up = StreamingUpsampler::new(
+            44_100,
+            384_000,
+            2,
+            ResamplerQuality::Audiophile,
+            FilterRolloff::Sharp,
+        )
+        .unwrap();
+        let frames = 8192usize;
+        let f_hz = 1000.0f64;
+        let sine: Vec<f32> = (0..frames)
+            .map(|i| (2.0 * PI * f_hz * i as f64 / 44_100.0).sin() as f32 * 0.5)
+            .collect();
+        let mut out_l = Vec::new();
+        for chunk in sine.chunks(1152) {
+            let res = up.process(&[chunk.to_vec(), chunk.to_vec()]).unwrap();
+            out_l.extend_from_slice(&res[0]);
+        }
+        let tail = up.flush().unwrap();
+        out_l.extend_from_slice(&tail[0]);
+
+        // Align measurement window to exact integer number of 1 kHz periods (384 samples @ 384 kHz)
+        let start = 8064; // 21 * 384
+        let periods = (out_l.len().saturating_sub(16_128)) / 384;
+        let end = start + periods * 384;
+        let n = (end - start) as f64;
+        let w = 2.0 * PI * f_hz / 384_000.0;
+        let mut s_sin = 0.0;
+        let mut s_cos = 0.0;
+        for (k, &v) in out_l[start..end].iter().enumerate() {
+            let t = (start + k) as f64;
+            s_sin += (v as f64) * (w * t).sin();
+            s_cos += (v as f64) * (w * t).cos();
+        }
+        let a = 2.0 * s_sin / n;
+        let b = 2.0 * s_cos / n;
+        let amp = (a * a + b * b).sqrt();
+        let mut err_sq = 0.0;
+        for (k, &v) in out_l[start..end].iter().enumerate() {
+            let t = (start + k) as f64;
+            let ideal = a * (w * t).sin() + b * (w * t).cos();
+            let e = (v as f64) - ideal;
+            err_sq += e * e;
+        }
+        let err_rms = (err_sq / n).sqrt();
+        let sig_rms = amp / 2.0f64.sqrt();
+        let thdn_db = 20.0 * (err_rms / sig_rms).max(1e-15).log10();
+        assert!(thdn_db < -110.0, "Expected THD+N < -110 dB, got {:.2} dB", thdn_db);
     }
 }

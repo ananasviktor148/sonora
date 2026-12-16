@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -5,11 +6,13 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::audio::decoder::{
-    is_supported_audio_file, probe_track_info, TrackInfo, SUPPORTED_AUDIO_EXTENSIONS,
+    channel_layout_label, is_supported_audio_file, probe_track_info, TrackInfo,
+    SUPPORTED_AUDIO_EXTENSIONS,
 };
 use crate::audio::demo::{
     demo_spec_for_path, demo_track_info, generate_swiss_cover_rgba, DEMO_CATALOG,
 };
+use crate::audio::dsd::default_channel_labels;
 use crate::audio::dsp::{ChannelMuteSolo, SpectrumAnalyzer, SPECTRUM_BANDS};
 use crate::audio::loudness::{
     invalidate_cached_loudness, resolve_auto_volume, try_resolve_auto_volume_fast, AutoVolumeResult,
@@ -19,7 +22,8 @@ use crate::audio::{AudioCommand, AudioEngine, AutoVolumeStatus, PlaybackState, P
 use crate::config::{
     format_rate, AppConfig, AutoVolumeMode, CustomEqBand, DownmixMode, DsdOutputMode,
     EqChannelTarget, EqFilterType, EqSettings, FilterRolloff, RepeatMode, ResamplerQuality,
-    ThemeMode, UpsampleMode, EQ_FREQUENCIES, EQ_LABELS, STANDARD_SAMPLE_RATES,
+    ThemeMode, UpmixAlgorithm, UpmixMode, UpsampleMode, EQ_FREQUENCIES, EQ_LABELS,
+    STANDARD_SAMPLE_RATES,
 };
 use crate::hotkeys::manager::GlobalHotkeyManager;
 use crate::hotkeys::{HotkeyAction, HotkeyCategory, HotkeyCode, HotkeyCombo, HotkeyScope};
@@ -31,7 +35,8 @@ use crate::plugins::{
     self, DspRuntime, PlaybackEventPayload, PluginKind, PluginRegistry, PluginsUiSnapshot,
 };
 use crate::updater::{
-    format_bytes, now_unix_secs, open_url_in_browser, UpdateManager, UpdateState, CURRENT_VERSION,
+    format_bytes, now_unix_secs, open_url_in_browser, should_show_post_update_notes, UpdateManager,
+    UpdateState, CURRENT_RELEASE_NOTES, CURRENT_RELEASE_TITLE, CURRENT_VERSION,
     GITHUB_RELEASES_PAGE, GITHUB_REPO,
 };
 
@@ -314,12 +319,23 @@ pub struct AudioPlayerApp {
     show_apo_modal: bool,
     apo_text_buf: String,
     taskbar_icon_applied: bool,
-    // Automatic GitHub Releases updater
+    // Automatic GitHub Releases updater & post-update patch notes
     updater: UpdateManager,
     show_update_modal: bool,
+    show_patch_notes_modal: bool,
+    patch_notes_title: String,
+    patch_notes_body: String,
     update_banner_dismissed_ver: Option<String>,
     auto_update_boot_checked: bool,
     app_started_at: Instant,
+    // Play Next / Up Next queue
+    up_next_queue: VecDeque<UpNextItem>,
+}
+
+#[derive(Debug, Clone)]
+struct UpNextItem {
+    playlist_id: String,
+    entry: PlaylistEntry,
 }
 
 impl AudioPlayerApp {
@@ -327,7 +343,40 @@ impl AudioPlayerApp {
         install_editorial_fonts(&cc.egui_ctx);
         apply_swiss_theme(&cc.egui_ctx);
 
-        let config = AppConfig::load();
+        let config_existed = AppConfig::config_path().exists();
+        let mut config = AppConfig::load();
+        let mut show_patch_notes_modal = false;
+        let mut patch_notes_title = CURRENT_RELEASE_TITLE.to_string();
+        let mut patch_notes_body = CURRENT_RELEASE_NOTES.to_string();
+        if should_show_post_update_notes(
+            config_existed,
+            config.auto_update.last_seen_version.as_deref(),
+            CURRENT_VERSION,
+        ) {
+            if config.auto_update.pending_patch_notes_version.as_deref() == Some(CURRENT_VERSION) {
+                if let Some(ref t) = config.auto_update.pending_patch_notes_title {
+                    if !t.trim().is_empty() {
+                        patch_notes_title = t.clone();
+                    }
+                }
+                if let Some(ref b) = config.auto_update.pending_patch_notes_body {
+                    if !b.trim().is_empty() {
+                        patch_notes_body = b.clone();
+                    }
+                }
+            }
+            show_patch_notes_modal = true;
+            config.auto_update.last_seen_version = Some(CURRENT_VERSION.to_string());
+            config.auto_update.pending_patch_notes_version = None;
+            config.auto_update.pending_patch_notes_title = None;
+            config.auto_update.pending_patch_notes_body = None;
+            config.save();
+        } else if config.auto_update.last_seen_version.as_deref() != Some(CURRENT_VERSION)
+            && std::env::var_os("SONORA_DISABLE_AUTO_UPDATE").is_none()
+        {
+            config.auto_update.last_seen_version = Some(CURRENT_VERSION.to_string());
+            config.save();
+        }
         let engine = AudioEngine::new(config.clone());
         let library = PlaylistLibrary::load();
         let initial_pl_id = library.active_id.clone();
@@ -429,9 +478,13 @@ impl AudioPlayerApp {
             taskbar_icon_applied: false,
             updater: UpdateManager::new(AppConfig::updates_dir()),
             show_update_modal: false,
+            show_patch_notes_modal,
+            patch_notes_title,
+            patch_notes_body,
             update_banner_dismissed_ver: None,
             auto_update_boot_checked: false,
             app_started_at: Instant::now(),
+            up_next_queue: VecDeque::new(),
         };
 
         // Pre-stage Track 01 of the active playlist (paused, ready to inspect or play)
@@ -1004,12 +1057,62 @@ impl AudioPlayerApp {
         self.library.active_id.clone()
     }
 
+    fn queue_play_next(&mut self, playlist_id: String, entry: PlaylistEntry) {
+        let title = entry.title.clone();
+        self.up_next_queue.retain(|q| q.entry.path != entry.path);
+        self.up_next_queue.push_front(UpNextItem { playlist_id, entry });
+        self.show_toast(format!("PLAY NEXT · {}", title), false);
+    }
+
+    fn queue_add_to_up_next(&mut self, playlist_id: String, entry: PlaylistEntry) {
+        let title = entry.title.clone();
+        self.up_next_queue.retain(|q| q.entry.path != entry.path);
+        self.up_next_queue.push_back(UpNextItem { playlist_id, entry });
+        self.show_toast(
+            format!("UP NEXT (#{}) · {}", self.up_next_queue.len(), title),
+            false,
+        );
+    }
+
+    fn play_from_up_next(&mut self, item: UpNextItem) {
+        if let Some(pl) = self.library.get(&item.playlist_id) {
+            if let Some(idx) = pl.tracks.iter().position(|t| t.path == item.entry.path) {
+                self.load_from_playlist(&item.playlist_id, idx, true);
+                return;
+            }
+        }
+        // Fallback: check any other playlist or load the file path directly
+        let found_elsewhere = self.library.playlists.iter().find_map(|pl| {
+            pl.tracks
+                .iter()
+                .position(|t| t.path == item.entry.path)
+                .map(|idx| (pl.id.clone(), idx))
+        });
+        if let Some((pid, idx)) = found_elsewhere {
+            self.load_from_playlist(&pid, idx, true);
+            return;
+        }
+        let path = item.entry.path.clone();
+        self.album_art_texture = None;
+        self.album_art_path = None;
+        self.album_art_tint = None;
+        self.editing_lyrics = false;
+        self.lyrics_offset_ms = 0;
+        self.last_scrolled_lyric_line = None;
+        self.lyrics_force_scroll = true;
+        self.lyrics_reset_scroll_to_top = true;
+        self.lyrics_last_scroll_y = 0.0;
+        self.engine.send(AudioCommand::Load {
+            path: path.clone(),
+            start_at: 0.0,
+            autoplay: true,
+        });
+        self.trigger_auto_volume(Some(path), false);
+    }
+
     fn play_next(&mut self, user_triggered: bool) {
         let pid = self.playback_playlist_id();
         let len = self.library.get(&pid).map(|p| p.tracks.len()).unwrap_or(0);
-        if len == 0 {
-            return;
-        }
         if !user_triggered
             && matches!(self.config.repeat_mode, RepeatMode::One | RepeatMode::Once)
         {
@@ -1017,10 +1120,21 @@ impl AudioPlayerApp {
                 self.config.repeat_mode = RepeatMode::Off;
                 self.config.save();
             }
-            if let Some(idx) = self.current_index {
-                self.load_from_playlist(&pid, idx.min(len - 1), true);
-                return;
+            if len > 0 {
+                if let Some(idx) = self.current_index {
+                    self.load_from_playlist(&pid, idx.min(len - 1), true);
+                    return;
+                }
             }
+        }
+
+        if let Some(next_item) = self.up_next_queue.pop_front() {
+            self.play_from_up_next(next_item);
+            return;
+        }
+
+        if len == 0 {
+            return;
         }
 
         if self.config.shuffle && len > 1 {
@@ -1873,6 +1987,9 @@ impl eframe::App for AudioPlayerApp {
         }
         if self.show_update_modal {
             self.render_update_modal(ctx);
+        }
+        if self.show_patch_notes_modal {
+            self.render_patch_notes_modal(ctx);
         }
 
         // Minimalist Swiss drop overlay (1px dashed/crisp frame, zero blur/drop shadow)
@@ -3446,7 +3563,125 @@ impl AudioPlayerApp {
                     return;
                 }
 
+                // Compact "UP NEXT" queue drawer (only shown when user has queued tracks)
+                if !self.up_next_queue.is_empty() {
+                    let mut play_queued_at: Option<usize> = None;
+                    let mut remove_queued_at: Option<usize> = None;
+                    let mut clear_queue = false;
+                    let q_chars = ((ui.available_width() - 88.0) / 6.8).clamp(10.0, 32.0) as usize;
+
+                    styled_sub_group(ui)
+                        .fill(bg_card())
+                        .stroke(egui::Stroke::new(1.0_f32, border_strong()))
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "UP NEXT · {}",
+                                        self.up_next_queue.len()
+                                    ))
+                                    .size(9.5)
+                                    .monospace()
+                                    .strong()
+                                    .color(accent_signal()),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new("CLEAR")
+                                                        .size(9.0)
+                                                        .monospace()
+                                                        .color(text_muted()),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .on_hover_text("Clear Up Next queue")
+                                            .clicked()
+                                        {
+                                            clear_queue = true;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(3.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("up_next_queue_scroll")
+                                .max_height(104.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    for (qi, item) in self.up_next_queue.iter().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            ui.label(
+                                                egui::RichText::new(format!("#{}", qi + 1))
+                                                    .size(9.5)
+                                                    .monospace()
+                                                    .strong()
+                                                    .color(accent_signal()),
+                                            );
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new(truncate_str(
+                                                            &item.entry.title,
+                                                            q_chars,
+                                                        ))
+                                                        .size(11.0)
+                                                        .color(text_primary()),
+                                                    )
+                                                    .frame(false),
+                                                )
+                                                .on_hover_text("Click to play immediately")
+                                                .clicked()
+                                            {
+                                                play_queued_at = Some(qi);
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new("×")
+                                                                    .size(12.0)
+                                                                    .color(text_muted()),
+                                                            )
+                                                            .frame(false),
+                                                        )
+                                                        .on_hover_text("Remove from Up Next")
+                                                        .clicked()
+                                                    {
+                                                        remove_queued_at = Some(qi);
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    }
+                                });
+                        });
+                    ui.add_space(SPACE_SM);
+
+                    if clear_queue {
+                        self.up_next_queue.clear();
+                        self.show_toast("UP NEXT QUEUE · CLEARED", false);
+                    } else if let Some(qi) = remove_queued_at {
+                        self.up_next_queue.remove(qi);
+                    } else if let Some(qi) = play_queued_at {
+                        if let Some(item) = self.up_next_queue.remove(qi) {
+                            self.play_from_up_next(item);
+                        }
+                    }
+                }
+
                 let mut to_play: Option<usize> = None;
+                let mut to_play_next: Option<PlaylistEntry> = None;
+                let mut to_add_up_next: Option<PlaylistEntry> = None;
                 let mut to_remove: Option<usize> = None;
                 let mut move_up: Option<usize> = None;
                 let mut move_down: Option<usize> = None;
@@ -3622,6 +3857,7 @@ impl AudioPlayerApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
                                         if entry.duration > 0.0 {
                                             ui.label(
                                                 egui::RichText::new(format_time(entry.duration))
@@ -3629,6 +3865,47 @@ impl AudioPlayerApp {
                                                     .monospace()
                                                     .color(text_muted()),
                                             );
+                                        }
+                                        let queued_pos = self
+                                            .up_next_queue
+                                            .iter()
+                                            .position(|q| q.entry.path == entry.path);
+                                        if let Some(qpos) = queued_pos {
+                                            let badge_btn = egui::Button::new(
+                                                egui::RichText::new(format!("#{}", qpos + 1))
+                                                    .size(9.0)
+                                                    .monospace()
+                                                    .strong()
+                                                    .color(accent_signal()),
+                                            )
+                                            .fill(bg_well())
+                                            .stroke(egui::Stroke::new(1.0_f32, accent_signal()))
+                                            .corner_radius(egui::CornerRadius::same(3));
+                                            if ui
+                                                .add(badge_btn)
+                                                .on_hover_text("Queued in Up Next · click to move to #1")
+                                                .clicked()
+                                            {
+                                                to_play_next = Some(entry.clone());
+                                            }
+                                        } else if hovered && !is_cur {
+                                            let next_btn = egui::Button::new(
+                                                egui::RichText::new("NEXT")
+                                                    .size(9.0)
+                                                    .monospace()
+                                                    .strong()
+                                                    .color(text_primary()),
+                                            )
+                                            .fill(bg_card())
+                                            .stroke(egui::Stroke::new(1.0_f32, border_strong()))
+                                            .corner_radius(egui::CornerRadius::same(3));
+                                            if ui
+                                                .add(next_btn)
+                                                .on_hover_text("Play this track next")
+                                                .clicked()
+                                            {
+                                                to_play_next = Some(entry.clone());
+                                            }
                                         }
                                     },
                                 );
@@ -3645,6 +3922,15 @@ impl AudioPlayerApp {
                                     to_play = Some(idx);
                                     ui.close_menu();
                                 }
+                                if ui.button("Play Next").clicked() {
+                                    to_play_next = Some(entry.clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button("Add to Up Next Queue").clicked() {
+                                    to_add_up_next = Some(entry.clone());
+                                    ui.close_menu();
+                                }
+                                ui.separator();
                                 ui.menu_button("Add to Playlist", |ui| {
                                     for (pid, pname) in &all_playlists_meta {
                                         if ui.button(pname).clicked() {
@@ -3692,6 +3978,12 @@ impl AudioPlayerApp {
 
                 if let Some(idx) = to_play {
                     self.load_from_playlist(&active_id, idx, true);
+                }
+                if let Some(entry) = to_play_next {
+                    self.queue_play_next(active_id.clone(), entry);
+                }
+                if let Some(entry) = to_add_up_next {
+                    self.queue_add_to_up_next(active_id.clone(), entry);
                 }
                 if let Some((target_pid, entry)) = add_to_playlist {
                     if self.library.add_track_to(&target_pid, entry.clone()) {
@@ -4882,12 +5174,24 @@ impl AudioPlayerApp {
                 }
             }
 
-            if self.status.downmixed {
+            if self.status.upmixed {
                 dsp_segments.push((
                     format!(
-                        "Matrix {}→{}CH",
-                        self.status.source_channels, self.status.output_channels
+                        "Upmix {}→{}CH",
+                        self.status.source_channels, self.status.active_channels
                     ),
+                    status_active(),
+                ));
+            }
+
+            if self.status.downmixed {
+                let matrix_in_ch = if self.status.active_channels > 0 {
+                    self.status.active_channels
+                } else {
+                    self.status.source_channels
+                };
+                dsp_segments.push((
+                    format!("Matrix {}→{}CH", matrix_in_ch, self.status.output_channels),
                     status_active(),
                 ));
             }
@@ -5155,6 +5459,23 @@ impl AudioPlayerApp {
                     self.active_tab = CenterTab::UpsamplerDsd;
                 }
 
+                if self.config.multichannel.upmix_mode != UpmixMode::Off && !self.status.is_dop {
+                    let upmix_lbl = format!(
+                        "UPMIX · {}",
+                        self.config.multichannel.upmix_mode.short_label()
+                    );
+                    if dsp_quick_button(ui, &upmix_lbl, Some(status_active()))
+                        .on_hover_text(format!(
+                            "Multi-Channel Upmixer active ({} · {}). Click to configure.",
+                            self.config.multichannel.upmix_mode.label(),
+                            self.config.multichannel.upmix_algorithm.label()
+                        ))
+                        .clicked()
+                    {
+                        self.active_tab = CenterTab::MultiChannel;
+                    }
+                }
+
                 if info.channels > 2 {
                     let mc_active = self.status.downmixed
                         || self.config.multichannel.downmix_mode == DownmixMode::HeadphoneSpatial;
@@ -5242,15 +5563,43 @@ impl AudioPlayerApp {
                     ui.add_space(SPACE_MD);
 
                     // 02 / Multi-Channel Peak / RMS Meter Bridge (fits cleanly above the fold — P0.5)
-                    let ch_count = info.channels.clamp(1, MAX_METER_CHANNELS as u16) as usize;
-                    let ch_labels = info.channel_labels.clone();
+                    let (ch_count, ch_labels, bridge_layout) = if self.status.active_channels > 0
+                        && !self.status.active_channel_labels.is_empty()
+                    {
+                        let cnt = self
+                            .status
+                            .active_channels
+                            .clamp(1, MAX_METER_CHANNELS as u16);
+                        let mut lbl = channel_layout_label(cnt).to_uppercase();
+                        if self.status.upmixed {
+                            lbl.push_str(" (UPMIXED)");
+                        }
+                        (cnt as usize, self.status.active_channel_labels.clone(), lbl)
+                    } else {
+                        let target = if self.status.is_dop {
+                            info.channels
+                        } else {
+                            self.config
+                                .multichannel
+                                .upmix_mode
+                                .target_channels(info.channels)
+                        };
+                        let cnt = target.clamp(1, MAX_METER_CHANNELS as u16);
+                        let labels = if target > info.channels {
+                            default_channel_labels(cnt)
+                        } else {
+                            info.channel_labels.clone()
+                        };
+                        let mut lbl = channel_layout_label(cnt).to_uppercase();
+                        if target > info.channels {
+                            lbl.push_str(" (UPMIXED)");
+                        }
+                        (cnt as usize, labels, lbl)
+                    };
                     swiss_module(
                         ui,
                         "02",
-                        &format!(
-                            "CHANNEL METER BRIDGE · {}",
-                            info.channel_layout_name().to_uppercase()
-                        ),
+                        &format!("CHANNEL METER BRIDGE · {}", bridge_layout),
                         |ui| {
                             self.paint_horizontal_channel_meters(ui, ch_count, &ch_labels);
                         },
@@ -6154,27 +6503,252 @@ impl AudioPlayerApp {
 
                 ui.add_space(SPACE_LG);
 
-                let (ch_count, labels) = if let Some(ref info) = self.track_info {
+                swiss_module(
+                    ui,
+                    "02",
+                    "MULTI-CHANNEL UPMIXER · STEREO TO 4.0 / 5.1 / 7.1",
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(
+                                    "64-bit psychoacoustic stereo-to-surround upmixer with constant-power Mid/Side center extraction, 24 dB/oct Linkwitz-Riley LFE crossover, and decorrelated Haas surrounds.",
+                                )
+                                .size(12.5)
+                                .color(text_secondary()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(SPACE_MD);
+
+                        settings_row(ui, MC_LBL_W, "UPMIX TARGET", |ui| {
+                            flow_row(
+                                ui,
+                                CONTROL_H_COMPACT,
+                                egui::vec2(SPACE_SM, SPACE_SM),
+                                |ui| {
+                                    for mode in [
+                                        UpmixMode::Off,
+                                        UpmixMode::Quad40,
+                                        UpmixMode::Surround51,
+                                        UpmixMode::Surround71,
+                                    ] {
+                                        if toggle_chip(
+                                            ui,
+                                            mode.label(),
+                                            self.config.multichannel.upmix_mode == mode,
+                                            accent_signal(),
+                                        )
+                                        .clicked()
+                                        {
+                                            self.config.multichannel.upmix_mode = mode;
+                                            changed = true;
+                                        }
+                                    }
+                                },
+                            );
+                        });
+
+                        if self.config.multichannel.upmix_mode != UpmixMode::Off {
+                            let src_ch = self
+                                .track_info
+                                .as_ref()
+                                .map(|i| i.channels)
+                                .unwrap_or(2);
+                            let target_ch = self
+                                .config
+                                .multichannel
+                                .upmix_mode
+                                .target_channels(src_ch);
+                            let (hint_text, hint_col) = if self.status.is_dop {
+                                (
+                                    "Bypassed during bit-exact DoP (DSD over PCM) playback."
+                                        .to_string(),
+                                    status_warn(),
+                                )
+                            } else if target_ch <= src_ch {
+                                (
+                                    format!(
+                                        "Current source is already {} — upmixer stays transparent until a narrower track plays.",
+                                        channel_layout_label(src_ch)
+                                    ),
+                                    text_muted(),
+                                )
+                            } else if self.status.output_channels >= target_ch {
+                                (
+                                    format!(
+                                        "Discrete {} output active on DAC ({} → {}).",
+                                        channel_layout_label(target_ch),
+                                        channel_layout_label(src_ch),
+                                        channel_layout_label(self.status.output_channels)
+                                    ),
+                                    status_active(),
+                                )
+                            } else {
+                                (
+                                    format!(
+                                        "Virtual {} surround stage active — folded to stereo DAC via {} (Solo/Mute & spatial ambience active).",
+                                        self.config.multichannel.upmix_mode.short_label(),
+                                        self.config.multichannel.downmix_mode.label()
+                                    ),
+                                    text_secondary(),
+                                )
+                            };
+                            ui.add_space(SPACE_SM);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(hint_text)
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(hint_col),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(SPACE_MD);
+
+                            settings_row(ui, MC_LBL_W, "ALGORITHM", |ui| {
+                                flow_row(
+                                    ui,
+                                    CONTROL_H_COMPACT,
+                                    egui::vec2(SPACE_SM, SPACE_SM),
+                                    |ui| {
+                                        for algo in [
+                                            UpmixAlgorithm::StudioSurround,
+                                            UpmixAlgorithm::ConcertHall,
+                                            UpmixAlgorithm::MultiStereo,
+                                        ] {
+                                            if toggle_chip(
+                                                ui,
+                                                algo.label(),
+                                                self.config.multichannel.upmix_algorithm == algo,
+                                                status_active(),
+                                            )
+                                            .clicked()
+                                            {
+                                                self.config.multichannel.upmix_algorithm = algo;
+                                                changed = true;
+                                            }
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(SPACE_MD);
+
+                            settings_row(ui, MC_LBL_W, "CENTER WIDTH", |ui| {
+                                if ui
+                                    .add(
+                                        egui::Slider::new(
+                                            &mut self.config.multichannel.upmix_center_width,
+                                            0.0..=1.0,
+                                        )
+                                        .fixed_decimals(2),
+                                    )
+                                    .on_hover_text(
+                                        "0.00 = anchored center vocals · 1.00 = wide stereo front",
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            });
+                            ui.add_space(SPACE_MD);
+
+                            settings_row(ui, MC_LBL_W, "SURROUND LEVEL", |ui| {
+                                if ui
+                                    .add(
+                                        egui::Slider::new(
+                                            &mut self.config.multichannel.upmix_surround_level_db,
+                                            -12.0..=3.0,
+                                        )
+                                        .suffix(" dB")
+                                        .fixed_decimals(1),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            });
+                            ui.add_space(SPACE_MD);
+
+                            settings_row(ui, MC_LBL_W, "LFE CROSSOVER", |ui| {
+                                if ui
+                                    .add(
+                                        egui::Slider::new(
+                                            &mut self.config.multichannel.upmix_lfe_crossover_hz,
+                                            40.0..=160.0,
+                                        )
+                                        .suffix(" Hz")
+                                        .fixed_decimals(0),
+                                    )
+                                    .on_hover_text("24 dB/oct Linkwitz-Riley subwoofer low-pass")
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            });
+                            ui.add_space(SPACE_MD);
+
+                            settings_row(ui, MC_LBL_W, "SURROUND DELAY", |ui| {
+                                if ui
+                                    .add(
+                                        egui::Slider::new(
+                                            &mut self.config.multichannel.upmix_surround_delay_ms,
+                                            0.0..=25.0,
+                                        )
+                                        .suffix(" ms")
+                                        .fixed_decimals(1),
+                                    )
+                                    .on_hover_text(
+                                        "Haas precedence delay separating rear ambience from fronts",
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            });
+                        }
+                    },
+                );
+
+                ui.add_space(SPACE_LG);
+
+                let (ch_count, labels) = if self.status.active_channels > 0
+                    && !self.status.active_channel_labels.is_empty()
+                {
                     (
-                        info.channels.clamp(1, MAX_METER_CHANNELS as u16) as usize,
-                        info.channel_labels.clone(),
+                        self.status
+                            .active_channels
+                            .clamp(1, MAX_METER_CHANNELS as u16) as usize,
+                        self.status.active_channel_labels.clone(),
                     )
+                } else if let Some(ref info) = self.track_info {
+                    let target = if self.status.is_dop {
+                        info.channels
+                    } else {
+                        self.config
+                            .multichannel
+                            .upmix_mode
+                            .target_channels(info.channels)
+                    };
+                    let cnt = target.clamp(1, MAX_METER_CHANNELS as u16);
+                    let lbls = if target > info.channels {
+                        default_channel_labels(cnt)
+                    } else {
+                        info.channel_labels.clone()
+                    };
+                    (cnt as usize, lbls)
                 } else {
-                    (
-                        6,
-                        vec![
-                            "FL".into(),
-                            "FR".into(),
-                            "FC".into(),
-                            "LFE".into(),
-                            "SL".into(),
-                            "SR".into(),
-                        ],
-                    )
+                    let preview_ch = self
+                        .config
+                        .multichannel
+                        .upmix_mode
+                        .target_channels(2)
+                        .max(6)
+                        .clamp(1, MAX_METER_CHANNELS as u16);
+                    (preview_ch as usize, default_channel_labels(preview_ch))
                 };
 
                 let mut ms_changed = false;
-                swiss_module(ui, "02", "DISCRETE CHANNEL MIXER · MUTE / SOLO", |ui| {
+                swiss_module(ui, "03", "DISCRETE CHANNEL MIXER · MUTE / SOLO", |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             egui::RichText::new(
@@ -7083,6 +7657,15 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
         installer_path: &Path,
         version: &str,
     ) {
+        // Persist the incoming release's notes so the upgraded Sonora opens Patch Notes automatically.
+        let snap = self.updater.snapshot();
+        if let Some(rel) = snap.release() {
+            if !rel.notes.trim().is_empty() {
+                self.config.auto_update.pending_patch_notes_version = Some(rel.version.clone());
+                self.config.auto_update.pending_patch_notes_title = Some(rel.title.clone());
+                self.config.auto_update.pending_patch_notes_body = Some(rel.notes.clone());
+            }
+        }
         self.config.save();
         self.library.save();
         self.engine.send(AudioCommand::Stop);
@@ -7094,6 +7677,179 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                 self.show_toast(format!("UPDATE INSTALL FAILED · {}", err), true);
             }
         }
+    }
+
+    fn render_patch_notes_modal(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_patch_notes_modal = false;
+            return;
+        }
+
+        let mut open = self.show_patch_notes_modal;
+        let mut close_clicked = false;
+        let title_str = self.patch_notes_title.clone();
+        let notes_str = self.patch_notes_body.clone();
+
+        egui::Window::new("What's New in Sonora")
+            .id(egui::Id::new("sonora_patch_notes_modal"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size(egui::vec2(540.0, 0.0))
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("PATCH NOTES · UPDATED")
+                            .size(12.5)
+                            .strong()
+                            .color(text_primary()),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        stamp_tag(ui, &format!("v{}", CURRENT_VERSION), accent_signal());
+                    });
+                });
+
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(editorial_text(&title_str, 18.0, text_primary())).wrap(),
+                );
+                ui.add_space(SPACE_SM);
+
+                styled_sub_group(ui)
+                    .fill(bg_chassis())
+                    .inner_margin(egui::Margin::symmetric(14, 12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::ScrollArea::vertical()
+                            .id_salt("patch_notes_body_scroll")
+                            .max_height(320.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 5.0;
+                                for raw_line in notes_str.lines() {
+                                    let line = raw_line.trim();
+                                    if line.is_empty() {
+                                        ui.add_space(4.0);
+                                        continue;
+                                    }
+                                    if let Some(h) = line.strip_prefix("### ") {
+                                        ui.add_space(3.0);
+                                        ui.label(
+                                            egui::RichText::new(h.to_uppercase())
+                                                .size(10.5)
+                                                .monospace()
+                                                .strong()
+                                                .color(text_primary()),
+                                        );
+                                    } else if let Some(h) = line.strip_prefix("## ") {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new(h.to_uppercase())
+                                                .size(11.0)
+                                                .monospace()
+                                                .strong()
+                                                .color(accent_signal()),
+                                        );
+                                    } else if let Some(bullet) = line
+                                        .strip_prefix("- ")
+                                        .or_else(|| line.strip_prefix("* "))
+                                    {
+                                        ui.horizontal_top(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 7.0;
+                                            ui.label(
+                                                egui::RichText::new("▪")
+                                                    .size(10.0)
+                                                    .color(accent_signal()),
+                                            );
+                                            let rw = ui.available_width().max(60.0);
+                                            ui.vertical(|ui| {
+                                                ui.set_width(rw);
+                                                ui.set_max_width(rw);
+                                                if let Some((lead, rest)) =
+                                                    bullet.strip_prefix("**").and_then(|s| {
+                                                        s.split_once("**:")
+                                                            .map(|(a, b)| (a, format!(":{}", b)))
+                                                            .or_else(|| {
+                                                                s.split_once("**")
+                                                                    .map(|(a, b)| (a, b.to_string()))
+                                                            })
+                                                    })
+                                                {
+                                                    let mut job =
+                                                        egui::text::LayoutJob::default();
+                                                    job.append(
+                                                        lead,
+                                                        0.0,
+                                                        egui::TextFormat {
+                                                            font_id: egui::FontId::proportional(
+                                                                12.0,
+                                                            ),
+                                                            color: text_primary(),
+                                                            ..Default::default()
+                                                        },
+                                                    );
+                                                    job.append(
+                                                        &rest,
+                                                        0.0,
+                                                        egui::TextFormat {
+                                                            font_id: egui::FontId::proportional(
+                                                                11.8,
+                                                            ),
+                                                            color: text_secondary(),
+                                                            ..Default::default()
+                                                        },
+                                                    );
+                                                    ui.add(egui::Label::new(job).wrap());
+                                                } else {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(bullet)
+                                                                .size(11.8)
+                                                                .color(text_secondary()),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                }
+                                            });
+                                        });
+                                    } else {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(line)
+                                                    .size(11.8)
+                                                    .color(text_secondary()),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                }
+                            });
+                    });
+
+                ui.add_space(SPACE_MD);
+                h_hairline(ui, border_subtle());
+                ui.add_space(SPACE_SM);
+
+                ui.horizontal(|ui| {
+                    if ghost_button(ui, "VIEW ON GITHUB", None).clicked() {
+                        open_url_in_browser(&format!(
+                            "{}/tag/v{}",
+                            GITHUB_RELEASES_PAGE, CURRENT_VERSION
+                        ));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if primary_button(ui, "GOT IT").clicked() {
+                            close_clicked = true;
+                        }
+                    });
+                });
+            });
+
+        if close_clicked {
+            open = false;
+        }
+        self.show_patch_notes_modal = open;
     }
 
     fn render_update_modal(&mut self, ctx: &egui::Context) {
@@ -7483,6 +8239,12 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                         .clicked()
                     {
                         trigger_check = true;
+                    }
+                    if ghost_button(ui, "PATCH NOTES", None).clicked() {
+                        self.patch_notes_title = CURRENT_RELEASE_TITLE.to_string();
+                        self.patch_notes_body = CURRENT_RELEASE_NOTES.to_string();
+                        self.show_patch_notes_modal = true;
+                        close_clicked = true;
                     }
                     if ghost_button(ui, "ALL RELEASES", None).clicked() {
                         open_url_in_browser(GITHUB_RELEASES_PAGE);

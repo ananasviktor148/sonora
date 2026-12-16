@@ -19,6 +19,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const CURRENT_RELEASE_TITLE: &str = "Sonora v1.2.0 — Multi-Channel Upmixer & Play Next Queue";
+pub const CURRENT_RELEASE_NOTES: &str = r###"## Highlights
+- **64-Bit Multi-Channel Upmixer (4.0 / 5.1 / 7.1)**: Expand mono, stereo, or 5.1 tracks into 4.0 Quad, 5.1 Surround, or 7.1 Surround in real time using constant-power Mid/Side center extraction, a cascaded 24 dB/oct Linkwitz-Riley LFE subwoofer crossover (40–160 Hz), and decorrelated Haas surround delay lines.
+- **Play Next & Up Next Queue**: Right-click any track (or click the hover `NEXT` button) to queue it to play immediately next or append to the Up Next queue, with a live sidebar Up Next drawer and one-click clear/reorder.
+- **In-App Post-Update Patch Notes**: Sonora now automatically opens a formatted What's New dialog on the first launch after an update (and you can re-open Patch Notes anytime from Software Updates).
+
+## Audio Engine Improvements
+- **Frame-Aligned Multi-Channel Ring Buffer**: Guarantees whole-frame reads and writes across all channel counts (including 6-channel 5.1 streams), preventing channel rotation on buffer boundaries.
+- **Lower DSP Overhead**: Skips redundant post-upsample VU meter scans when Upmix and Mute/Solo are inactive.
+- **Expanded Live Metering**: Both the Playing Meter Bridge and Discrete Channel Mixer dynamically expand to 4 / 6 / 8 live strips with individual Mute (M) and Solo (S) controls when upmixing.
+"###;
 pub const GITHUB_REPO: &str = "ananasviktor148/sonora";
 pub const GITHUB_RELEASES_API: &str =
     "https://api.github.com/repos/ananasviktor148/sonora/releases/latest";
@@ -87,6 +98,22 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
     match (SemVer::parse(current), SemVer::parse(candidate)) {
         (Some(cur), Some(cand)) => cand > cur,
         _ => false,
+    }
+}
+
+/// Returns `true` when Sonora just upgraded from a previous version and should display
+/// the in-app What's New / Patch Notes modal on startup.
+pub fn should_show_post_update_notes(
+    config_existed: bool,
+    last_seen: Option<&str>,
+    current: &str,
+) -> bool {
+    if std::env::var_os("SONORA_DISABLE_AUTO_UPDATE").is_some() {
+        return false;
+    }
+    match last_seen.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(prev) => prev != current.trim(),
+        None => config_existed,
     }
 }
 
@@ -807,5 +834,19 @@ mod tests {
         assert!(legacy.auto_update.auto_download);
         assert!(legacy.auto_update.skipped_version.is_none());
         assert_eq!(legacy.auto_update.last_checked_unix, 0);
+        assert!(legacy.auto_update.last_seen_version.is_none());
+        assert!(legacy.auto_update.pending_patch_notes_body.is_none());
+    }
+
+    #[test]
+    fn post_update_patch_notes_triggers_only_after_upgrade() {
+        // Fresh install (no previous config on disk): do not pop patch notes
+        assert!(!should_show_post_update_notes(false, None, "1.2.0"));
+        // Upgrading from v1.1.0 (existing config, no last_seen_version yet): show patch notes
+        assert!(should_show_post_update_notes(true, None, "1.2.0"));
+        // Already seen v1.2.0: do not show again
+        assert!(!should_show_post_update_notes(true, Some("1.2.0"), "1.2.0"));
+        // Upgraded from v1.2.0 -> v1.3.0: show patch notes
+        assert!(should_show_post_update_notes(true, Some("1.2.0"), "1.3.0"));
     }
 }

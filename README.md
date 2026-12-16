@@ -5,7 +5,7 @@
 **Studio-Grade Hi-Res Audio Player for Windows & Android**
 
 [![Rust](https://img.shields.io/badge/Built%20in-Rust%202021-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/Release-v1.1.0-E45224?style=flat-square)](https://github.com/ananasviktor148/sonora/releases)
+[![Version](https://img.shields.io/badge/Release-v1.2.0-E45224?style=flat-square)](https://github.com/ananasviktor148/sonora/releases)
 [![Windows](https://img.shields.io/badge/Windows-x64%20Native-0078D6?style=flat-square&logo=windows)](https://github.com/ananasviktor148/sonora/releases)
 [![Android](https://img.shields.io/badge/Android-ARM64%20API%2026%2B-3DDC84?style=flat-square&logo=android)](https://github.com/ananasviktor148/sonora/releases)
 [![DSD](https://img.shields.io/badge/DSD-DSD64%20%E2%80%93%20DSD512%20%2B%20DoP%20v1.1-E85D04?style=flat-square)](#native-dsd-engine--dop-v11)
@@ -28,7 +28,7 @@
 ## Visual Tour
 
 ### 01 · Playing — Atelier R1 Light & Dark, Ink Curve FFT & Floating Command Dock
-Inspired by Braun / Dieter Rams tactile industrial hardware, **Atelier R1** automatically syncs with your OS Light/Dark theme (`AUTO / LIGHT / DARK`). The main studio deck surfaces your live signal chain (`IN → DSP → OUT`), a calibrated `0..-60 dBFS` **Ink Curve** 2048-pt FFT spectrum analyzer with vermilion peak-hold markers, an 8-channel Peak/RMS meter bridge, a visible **Playlists Deck**, a synchronized **Lyrics Studio** sidebar (with `FOLLOW` lock and auto-scroll-to-top on every track), and the **Variant D Floating Command Dock** featuring 3-state Repeat (`Off` → `Loop` → `Repeat 1 Time`).
+Inspired by Braun / Dieter Rams tactile industrial hardware, **Atelier R1** automatically syncs with your OS Light/Dark theme (`AUTO / LIGHT / DARK`). The main studio deck surfaces your live signal chain (`IN → DSP → OUT`), a calibrated `0..-60 dBFS` **Ink Curve** 2048-pt FFT spectrum analyzer with vermilion peak-hold markers, an 8-channel Peak/RMS meter bridge, a visible **Playlists Deck** with **Play Next & Up Next Queue** (right-click or hover `NEXT`), a synchronized **Lyrics Studio** sidebar (with `FOLLOW` lock and auto-scroll-to-top on every track), in-app **Post-Update Patch Notes**, and the **Variant D Floating Command Dock** featuring 3-state Repeat (`Off` → `Loop` → `Repeat 1 Time`).
 
 <table>
   <tr>
@@ -50,8 +50,8 @@ Pick one of three one-click **Quick Audio Profiles** (*Bit-Perfect*, *Hi-Res Smo
   <img src="docs/images/upsampler-dsd.png" alt="Sonora Upsampler and DSD Engine" width="96%" />
 </p>
 
-### 03 · Multi-Channel — ITU-R BS.775 Downmix Matrix & Discrete Channel Mixer
-Play `1.0` through `7.1` PCM and multi-channel SACD DSD tracks via native multi-channel passthrough, normalized **ITU-R BS.775** stereo downmix, or **Headphone Spatial Crossfeed**. Trim Center, Surround, and LFE (`.1`) levels independently and isolate or mute any channel in real time on the discrete console meter strip.
+### 03 · Multi-Channel — 64-Bit Surround Upmixer, ITU-R BS.775 Downmix Matrix & Discrete Mixer
+Play `1.0` through `7.1` PCM and multi-channel SACD DSD tracks via native multi-channel passthrough, normalized **ITU-R BS.775** stereo downmix, or **Headphone Spatial Crossfeed**. Expand stereo or `5.1` tracks in real time with the **64-Bit Psychoacoustic Upmixer** (`4.0 Quad`, `5.1 Surround`, `7.1 Surround` — *Studio Surround M/S*, *Concert Hall*, or *Multi-Channel Stereo* with 24 dB/oct Linkwitz-Riley LFE crossover and Haas surround delay). Trim Center, Surround, and LFE (`.1`) levels independently and isolate or mute any channel in real time on the live 4/6/8-channel console meter strip.
 
 <p align="center">
   <img src="docs/images/multichannel.png" alt="Sonora Multi-Channel Routing and Mixer" width="96%" />
@@ -208,8 +208,8 @@ Prebuilt installers are published under **[GitHub Releases](https://github.com/a
 
 | Platform | Artifact | Notes |
 |---|---|---|
-| **Windows (x64)** | `Sonora-Setup-1.1.0-x64.exe` | Inno Setup 6 installer with Atelier R1 hardware dial icon, Start Menu/Desktop shortcuts, optional Hi-Res file associations, and silent auto-update relaunch |
-| **Android (`arm64-v8a`)** | `Sonora-1.1.0-arm64.apk` | Android 8.0+ (API 26+), Atelier R1 Jetpack Compose UI + native `libsonora_core.so` engine |
+| **Windows (x64)** | `Sonora-Setup-1.2.0-x64.exe` | Inno Setup 6 installer with Atelier R1 hardware dial icon, Start Menu/Desktop shortcuts, optional Hi-Res file associations, and silent auto-update relaunch |
+| **Android (`arm64-v8a`)** | `Sonora-1.2.0-arm64.apk` | Android 8.0+ (API 26+), Atelier R1 Jetpack Compose UI + native `libsonora_core.so` engine |
 
 ---
 
@@ -224,7 +224,7 @@ To package the Windows installer with **Inno Setup 6**:
 ```bash
 iscc installer\SonoraSetup.iss
 ```
-Output: `dist/Sonora-Setup-1.1.0-x64.exe`.
+Output: `dist/Sonora-Setup-1.2.0-x64.exe`.
 
 ### Android APK (`arm64-v8a`)
 1. Install the Android ARM64 Rust target (`rustup target add aarch64-linux-android`), **JDK 17**, and the **Android SDK/NDK**.

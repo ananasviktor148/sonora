@@ -27,7 +27,7 @@ use crate::audio::{
     build_signal_path_str, db_to_lin_gain, output_soft_clip, AutoVolumeStatus, PlaybackState,
     SignalPath,
 };
-use crate::config::{AppConfig, AutoVolumeMode, DsdOutputMode, RepeatMode};
+use crate::config::{AppConfig, AutoVolumeMode, DsdOutputMode, RepeatMode, UpmixMode};
 use crate::lyrics::{self, LyricsDocument};
 use crate::playlists::{
     is_playlist_file, parse_m3u_file, Playlist, PlaylistEntry, PlaylistLibrary, ShuffleDeck,
@@ -436,6 +436,13 @@ impl SonoraMobileEngine {
                         self.output_rate,
                         &self.config.plugins,
                     );
+                    if self.config.multichannel.upmix_mode != UpmixMode::Off {
+                        processed = self.router.upmix_planar(
+                            &processed,
+                            self.output_rate,
+                            &self.config.multichannel,
+                        );
+                    }
 
                     self.pending_interleaved = self.router.mix_to_interleaved(
                         &processed,
@@ -458,6 +465,13 @@ impl SonoraMobileEngine {
                                     self.output_rate,
                                     &self.config.plugins,
                                 );
+                                if self.config.multichannel.upmix_mode != UpmixMode::Off {
+                                    tail = self.router.upmix_planar(
+                                        &tail,
+                                        self.output_rate,
+                                        &self.config.multichannel,
+                                    );
+                                }
                                 self.pending_interleaved = self.router.mix_to_interleaved(
                                     &tail,
                                     channels,

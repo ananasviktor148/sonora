@@ -732,7 +732,7 @@ fn run_wasapi_exclusive_thread(
                 smooth_auto_gain = ctrl.target_auto_gain();
             }
         } else {
-            let got = ring.pop(&mut scratch[..total_samples]);
+            let got = ring.pop_frames(&mut scratch[..total_samples], ch_usize);
             let got_frames = got / ch_usize;
 
             if is_dop {
