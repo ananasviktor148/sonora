@@ -19,16 +19,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const CURRENT_RELEASE_TITLE: &str = "Sonora v1.2.0 — Multi-Channel Upmixer & Play Next Queue";
-pub const CURRENT_RELEASE_NOTES: &str = r###"## Highlights
-- **64-Bit Multi-Channel Upmixer (4.0 / 5.1 / 7.1)**: Expand mono, stereo, or 5.1 tracks into 4.0 Quad, 5.1 Surround, or 7.1 Surround in real time using constant-power Mid/Side center extraction, a cascaded 24 dB/oct Linkwitz-Riley LFE subwoofer crossover (40–160 Hz), and decorrelated Haas surround delay lines.
-- **Play Next & Up Next Queue**: Right-click any track (or click the hover `NEXT` button) to queue it to play immediately next or append to the Up Next queue, with a live sidebar Up Next drawer and one-click clear/reorder.
-- **In-App Post-Update Patch Notes**: Sonora now automatically opens a formatted What's New dialog on the first launch after an update (and you can re-open Patch Notes anytime from Software Updates).
+pub const CURRENT_RELEASE_TITLE: &str = "Sonora v1.2.1 — Play Next & Patch Notes Polish";
+pub const CURRENT_RELEASE_NOTES: &str = r###"## Fixes & Improvements
+- **Reliable Playlist `NEXT` Button**: Fixed hover focus flicker on playlist track rows so the `NEXT` quick-queue button stays visible and clicks cleanly without accidentally triggering row double-click.
+- **Full-Height Patch Notes Dialog**: Expanded the in-app **What's New** window to fill the center stage height so all highlights and engine improvements are readable at a glance without cramped scrolling.
 
-## Audio Engine Improvements
-- **Frame-Aligned Multi-Channel Ring Buffer**: Guarantees whole-frame reads and writes across all channel counts (including 6-channel 5.1 streams), preventing channel rotation on buffer boundaries.
-- **Lower DSP Overhead**: Skips redundant post-upsample VU meter scans when Upmix and Mute/Solo are inactive.
-- **Expanded Live Metering**: Both the Playing Meter Bridge and Discrete Channel Mixer dynamically expand to 4 / 6 / 8 live strips with individual Mute (M) and Solo (S) controls when upmixing.
+## Included from v1.2.0
+- **64-Bit Multi-Channel Upmixer (4.0 / 5.1 / 7.1)**: Real-time stereo/5.1 surround expansion with Mid/Side center extraction, 24 dB/oct Linkwitz-Riley LFE crossover, and Haas surround delay lines.
+- **Play Next & Up Next Queue**: Hover `NEXT` pill, right-click menu (`Play Next` / `Add to Up Next Queue`), and live sidebar **UP NEXT** drawer.
+- **Frame-Aligned Multi-Channel Ring Buffer**: Prevents partial-frame splits across all channel counts.
 "###;
 pub const GITHUB_REPO: &str = "ananasviktor148/sonora";
 pub const GITHUB_RELEASES_API: &str =

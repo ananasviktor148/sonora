@@ -3716,7 +3716,8 @@ impl AudioPlayerApp {
                                 egui::vec2(ui.available_width(), row_h),
                                 egui::Sense::click(),
                             );
-                            let hovered = resp.hovered();
+                            let hovered = ui.rect_contains_pointer(row_rect);
+                            let mut next_btn_clicked = false;
 
                             let row_bg = if is_cur {
                                 bg_card()
@@ -3887,6 +3888,7 @@ impl AudioPlayerApp {
                                                 .clicked()
                                             {
                                                 to_play_next = Some(entry.clone());
+                                                next_btn_clicked = true;
                                             }
                                         } else if hovered && !is_cur {
                                             let next_btn = egui::Button::new(
@@ -3905,6 +3907,7 @@ impl AudioPlayerApp {
                                                 .clicked()
                                             {
                                                 to_play_next = Some(entry.clone());
+                                                next_btn_clicked = true;
                                             }
                                         }
                                     },
@@ -3914,7 +3917,7 @@ impl AudioPlayerApp {
                             if hovered {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-                            if resp.double_clicked() {
+                            if !next_btn_clicked && resp.double_clicked() {
                                 to_play = Some(idx);
                             }
                             resp.context_menu(|ui| {
@@ -7689,13 +7692,17 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
         let mut close_clicked = false;
         let title_str = self.patch_notes_title.clone();
         let notes_str = self.patch_notes_body.clone();
+        let screen = ctx.screen_rect();
+        let modal_w = (screen.width() * 0.44).clamp(540.0, 660.0);
+        let modal_h = (screen.height() * 0.74).clamp(460.0, 680.0);
+        let scroll_h = (modal_h - 176.0).max(260.0);
 
         egui::Window::new("What's New in Sonora")
             .id(egui::Id::new("sonora_patch_notes_modal"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .fixed_size(egui::vec2(540.0, 0.0))
+            .fixed_size(egui::vec2(modal_w, modal_h))
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -7712,21 +7719,22 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
 
                 ui.add_space(4.0);
                 ui.add(
-                    egui::Label::new(editorial_text(&title_str, 18.0, text_primary())).wrap(),
+                    egui::Label::new(editorial_text(&title_str, 19.0, text_primary())).wrap(),
                 );
                 ui.add_space(SPACE_SM);
 
                 styled_sub_group(ui)
                     .fill(bg_chassis())
-                    .inner_margin(egui::Margin::symmetric(14, 12))
+                    .inner_margin(egui::Margin::symmetric(16, 14))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         egui::ScrollArea::vertical()
                             .id_salt("patch_notes_body_scroll")
-                            .max_height(320.0)
-                            .auto_shrink([false, true])
+                            .min_scrolled_height(scroll_h)
+                            .max_height(scroll_h)
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 5.0;
+                                ui.spacing_mut().item_spacing.y = 7.0;
                                 for raw_line in notes_str.lines() {
                                     let line = raw_line.trim();
                                     if line.is_empty() {
