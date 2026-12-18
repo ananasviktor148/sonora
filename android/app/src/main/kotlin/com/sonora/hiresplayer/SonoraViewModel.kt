@@ -3,6 +3,7 @@ package com.sonora.hiresplayer
 import android.app.Application
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -206,6 +207,145 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   fun restoreStudioReferences() = runEngineAction(refreshService = true) { SonoraNative.nativeRestoreStudioReferences() }
 
   // ── SAF File Import (Audio / Playlists / Lyrics) ───────────────────────────
+
+  fun importAudioFolder(treeUri: Uri, newPlaylistName: String? = null) {
+    viewModelScope.launch(Dispatchers.IO) {
+      val folderLabel = resolveTreeFolderName(treeUri)
+      showToast("SCANNING FOLDER · ${folderLabel.uppercase()}…")
+
+      if (!newPlaylistName.isNullOrBlank()) {
+        SonoraNative.nativeCreatePlaylist(newPlaylistName.trim(), false, -1)
+        refreshSnapshotInternal()
+      }
+
+      val audioExts = setOf(
+        "flac", "wav", "dsf", "dff", "alac", "m4a", "mp3", "ogg",
+        "opus", "aiff", "aif", "caf", "wv", "ape", "aac", "wma", "mka",
+      )
+
+      val foundDocs = mutableListOf<Triple<String, Uri, String>>() // (docId, docUri, displayName)
+      var m3uOrder: List<String>? = null
+
+      fun scanDir(parentDocId: String, depth: Int) {
+        if (depth > 6) return
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+          DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+          DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+          DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+        try {
+          appContext.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            while (cursor.moveToNext()) {
+              val childId = if (idCol >= 0) cursor.getString(idCol) else continue
+              val name = if (nameCol >= 0) cursor.getString(nameCol) ?: "" else ""
+              val mime = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "" else ""
+              if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                scanDir(childId, depth + 1)
+              } else {
+                val ext = name.substringAfterLast('.', "").lowercase()
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                if (ext in audioExts) {
+                  foundDocs.add(Triple(childId, docUri, name))
+                } else if ((ext == "m3u8" || ext == "m3u") && m3uOrder == null) {
+                  try {
+                    val raw = appContext.contentResolver.openInputStream(docUri)?.use { it.readBytes() }
+                    if (raw != null) {
+                      m3uOrder = decodeTextAuto(raw)
+                        .lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && !it.startsWith("#") }
+                        .map { it.substringAfterLast('/').substringAfterLast('\\').lowercase() }
+                    }
+                  } catch (_: Exception) {
+                  }
+                }
+              }
+            }
+          }
+        } catch (_: Exception) {
+        }
+      }
+
+      val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+      scanDir(rootDocId, 0)
+
+      if (foundDocs.isEmpty()) {
+        showToast("NO SUPPORTED AUDIO FILES IN ${folderLabel.uppercase()}")
+        return@launch
+      }
+
+      // Preserve M3U8 playlist order if present; otherwise sort naturally by filename
+      val orderedDocs = m3uOrder?.let { order ->
+        val orderMap = order.withIndex().associate { (i, n) -> n to i }
+        foundDocs.sortedWith(compareBy({ orderMap[it.third.lowercase()] ?: Int.MAX_VALUE }, { it.third.lowercase() }))
+      } ?: foundDocs.sortedBy { it.third.lowercase() }
+
+      val importDir = File(appContext.filesDir, "imported_audio").apply { mkdirs() }
+      val importedPaths = mutableListOf<String>()
+
+      for ((docId, docUri, displayName) in orderedDocs) {
+        // Fast zero-copy path when file is readable directly on /storage/emulated/0/...
+        val directPath = resolveDirectStoragePath(docId)
+        if (directPath != null && File(directPath).let { it.exists() && it.canRead() && it.length() > 0L }) {
+          importedPaths.add(directPath)
+          continue
+        }
+
+        // Fallback: copy via SAF into app-private imported_audio cache
+        val safeName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_")
+        val prefix = shortHash(docUri.toString())
+        val destFile = File(importDir, "${prefix}_$safeName")
+        if (!destFile.exists() || destFile.length() == 0L) {
+          try {
+            appContext.contentResolver.openInputStream(docUri)?.use { input ->
+              destFile.outputStream().use { output -> input.copyTo(output) }
+            }
+          } catch (_: Exception) {
+            continue
+          }
+        }
+        if (destFile.exists() && destFile.length() > 0L) {
+          importedPaths.add(destFile.absolutePath)
+        }
+      }
+
+      if (importedPaths.isNotEmpty()) {
+        val arr = JSONArray()
+        importedPaths.forEach { arr.put(it) }
+        val added = SonoraNative.nativeImportPathsJson(arr.toString())
+        refreshSnapshotInternal()
+        SonoraPlaybackService.sendAction(appContext, SonoraPlaybackService.ACTION_REFRESH)
+        showToast("IMPORTED $added TRACKS FROM ${folderLabel.uppercase()}")
+      } else {
+        showToast("COULD NOT READ AUDIO FILES IN ${folderLabel.uppercase()}")
+      }
+    }
+  }
+
+  private fun resolveTreeFolderName(treeUri: Uri): String {
+    return try {
+      val docId = DocumentsContract.getTreeDocumentId(treeUri)
+      docId.substringAfterLast(':').substringAfterLast('/').ifBlank { "Folder" }
+    } catch (_: Exception) {
+      "Folder"
+    }
+  }
+
+  private fun resolveDirectStoragePath(docId: String): String? {
+    val colon = docId.indexOf(':')
+    if (colon <= 0) return null
+    val volume = docId.substring(0, colon)
+    val rel = docId.substring(colon + 1).trimStart('/')
+    return if (volume.equals("primary", ignoreCase = true)) {
+      "/storage/emulated/0/$rel"
+    } else {
+      "/storage/$volume/$rel"
+    }
+  }
 
   fun importAudioUris(uris: List<Uri>) {
     if (uris.isEmpty()) return

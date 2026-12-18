@@ -1,5 +1,9 @@
 package com.sonora.hiresplayer.ui
 
+import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +27,7 @@ import com.sonora.hiresplayer.ui.theme.*
 fun PlaylistsScreen(
   state: SonoraState,
   onOpenAudioFiles: () -> Unit,
+  onImportAudioFolder: (treeUri: Uri, newPlaylistName: String?) -> Unit,
   onPlayTrack: (playlistId: String, index: Int) -> Unit,
   onQueuePlayNext: (playlistId: String, index: Int) -> Unit,
   onQueueAddUpNext: (playlistId: String, index: Int) -> Unit,
@@ -47,6 +52,23 @@ fun PlaylistsScreen(
   var showPlaylistMenu by remember { mutableStateOf(false) }
   var showSwitcherMenu by remember { mutableStateOf(false) }
   var addTrackDialogIdx by remember { mutableStateOf<Int?>(null) }
+  var selectedFolderUriForNew by remember { mutableStateOf<Uri?>(null) }
+
+  val addFolderToActivePicker = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocumentTree(),
+  ) { uri ->
+    if (uri != null) {
+      onImportAudioFolder(uri, null)
+    }
+  }
+
+  val pickFolderForCreateDialog = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocumentTree(),
+  ) { uri ->
+    if (uri != null) {
+      selectedFolderUriForNew = uri
+    }
+  }
 
   val activePl = state.activePlaylist
   val activeId = state.activePlaylistId
@@ -83,6 +105,7 @@ fun PlaylistsScreen(
           label = "+ NEW",
           onClick = {
             createSeedTrackIdx = -1
+            selectedFolderUriForNew = null
             showCreateDialog = true
           },
         )
@@ -195,7 +218,13 @@ fun PlaylistsScreen(
       Spacer(Modifier.height(10.dp))
 
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SwissPrimaryButton("+ ADD AUDIO / M3U", onClick = onOpenAudioFiles, modifier = Modifier.weight(1f))
+        SwissPrimaryButton("+ FILES / M3U", onClick = onOpenAudioFiles, modifier = Modifier.weight(1f))
+        SwissSecondaryButton(
+          label = "+ FOLDER",
+          onClick = { addFolderToActivePicker.launch(null) },
+          accent = Brass,
+          modifier = Modifier.weight(1f),
+        )
       }
     }
 
@@ -499,10 +528,34 @@ fun PlaylistsScreen(
 
   // ── Create Playlist Dialog ──
   if (showCreateDialog) {
-    var nameBuf by remember { mutableStateOf("Playlist ${String.format("%02d", state.playlists.size + 1)}") }
+    val defaultName = "Playlist ${String.format("%02d", state.playlists.size + 1)}"
+    var nameBuf by remember { mutableStateOf(defaultName) }
+    var userEditedName by remember { mutableStateOf(false) }
     var copyCurrent by remember { mutableStateOf(false) }
+
+    val pickedFolderName = remember(selectedFolderUriForNew) {
+      selectedFolderUriForNew?.let { uri ->
+        try {
+          DocumentsContract.getTreeDocumentId(uri)
+            .substringAfterLast(':')
+            .substringAfterLast('/')
+            .ifBlank { "Selected Folder" }
+        } catch (_: Exception) {
+          "Selected Folder"
+        }
+      }
+    }
+    LaunchedEffect(pickedFolderName) {
+      if (pickedFolderName != null && !userEditedName) {
+        nameBuf = pickedFolderName
+      }
+    }
+
     AlertDialog(
-      onDismissRequest = { showCreateDialog = false },
+      onDismissRequest = {
+        showCreateDialog = false
+        selectedFolderUriForNew = null
+      },
       containerColor = Surface,
       title = {
         SwissKicker(
@@ -514,7 +567,10 @@ fun PlaylistsScreen(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
           OutlinedTextField(
             value = nameBuf,
-            onValueChange = { nameBuf = it },
+            onValueChange = {
+              nameBuf = it
+              userEditedName = true
+            },
             singleLine = true,
             label = { Text("Playlist Name", color = InkDim) },
             colors = OutlinedTextFieldDefaults.colors(
@@ -524,7 +580,40 @@ fun PlaylistsScreen(
               unfocusedTextColor = Ink,
             ),
           )
-          if (createSeedTrackIdx < 0 && activeTracks.isNotEmpty()) {
+          if (createSeedTrackIdx < 0) {
+            SwissSubGroup(fillColor = Ground, borderColor = if (pickedFolderName != null) Brass else Rule) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  SwissKicker(
+                    text = if (pickedFolderName != null) "FOLDER SELECTED" else "IMPORT FROM FOLDER",
+                    color = if (pickedFolderName != null) Brass else InkMute,
+                  )
+                  Spacer(Modifier.height(2.dp))
+                  Text(
+                    text = pickedFolderName ?: "Optional: pick a music folder",
+                    fontSize = 11.5.sp,
+                    color = if (pickedFolderName != null) Ink else InkMute,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                Spacer(Modifier.width(8.dp))
+                if (pickedFolderName != null) {
+                  SwissGhostButton("CLEAR", onClick = { selectedFolderUriForNew = null })
+                  Spacer(Modifier.width(6.dp))
+                }
+                SwissSecondaryButton(
+                  label = if (pickedFolderName != null) "CHANGE" else "SELECT FOLDER",
+                  accent = Brass,
+                  onClick = { pickFolderForCreateDialog.launch(null) },
+                )
+              }
+            }
+          }
+          if (createSeedTrackIdx < 0 && activeTracks.isNotEmpty() && selectedFolderUriForNew == null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
               Checkbox(
                 checked = copyCurrent,
@@ -538,12 +627,21 @@ fun PlaylistsScreen(
       },
       confirmButton = {
         SwissPrimaryButton("CREATE", onClick = {
-          onCreatePlaylist(nameBuf, copyCurrent, createSeedTrackIdx)
+          val folderUri = selectedFolderUriForNew
+          if (folderUri != null && createSeedTrackIdx < 0) {
+            onImportAudioFolder(folderUri, nameBuf.ifBlank { pickedFolderName ?: defaultName })
+          } else {
+            onCreatePlaylist(nameBuf, copyCurrent, createSeedTrackIdx)
+          }
+          selectedFolderUriForNew = null
           showCreateDialog = false
         })
       },
       dismissButton = {
-        SwissGhostButton("CANCEL", onClick = { showCreateDialog = false })
+        SwissGhostButton("CANCEL", onClick = {
+          selectedFolderUriForNew = null
+          showCreateDialog = false
+        })
       },
     )
   }

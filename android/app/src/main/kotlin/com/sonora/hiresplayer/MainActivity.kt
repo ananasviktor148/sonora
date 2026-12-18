@@ -45,8 +45,8 @@ private enum class MobileTab(val code: String, val label: String) {
 
 class MainActivity : ComponentActivity() {
 
-  private val notifPermLauncher =
-    registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* optional */ }
+  private val permLauncher =
+    registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { /* optional */ }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -57,11 +57,22 @@ class MainActivity : ComponentActivity() {
       navigationBarStyle = SystemBarStyle.dark(darkArgb),
     )
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-      ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-      PackageManager.PERMISSION_GRANTED
-    ) {
-      notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    val neededPerms = buildList {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) !=
+          PackageManager.PERMISSION_GRANTED
+        ) add(Manifest.permission.POST_NOTIFICATIONS)
+        if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.READ_MEDIA_AUDIO) !=
+          PackageManager.PERMISSION_GRANTED
+        ) add(Manifest.permission.READ_MEDIA_AUDIO)
+      } else {
+        if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.READ_EXTERNAL_STORAGE) !=
+          PackageManager.PERMISSION_GRANTED
+        ) add(Manifest.permission.READ_EXTERNAL_STORAGE)
+      }
+    }
+    if (neededPerms.isNotEmpty()) {
+      permLauncher.launch(neededPerms.toTypedArray())
     }
 
     setContent {
@@ -415,6 +426,7 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
         MobileTab.Playlists -> PlaylistsScreen(
           state = state,
           onOpenAudioFiles = openAudioFiles,
+          onImportAudioFolder = { uri, newName -> vm.importAudioFolder(uri, newName) },
           onPlayTrack = { pid, idx -> vm.loadTrack(pid, idx, true) },
           onQueuePlayNext = { pid, idx -> vm.queuePlayNext(pid, idx) },
           onQueueAddUpNext = { pid, idx -> vm.queueAddUpNext(pid, idx) },
