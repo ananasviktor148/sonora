@@ -137,6 +137,12 @@ data class ConfigUi(
   val centerGainDb: Float = -3.0f,
   val surroundGainDb: Float = -3.0f,
   val crossfeedAmount: Float = 0.25f,
+  val upmixMode: String = "Off", // "Off", "Quad40", "Surround51", "Surround71"
+  val upmixAlgorithm: String = "StudioSurround", // "StudioSurround", "ConcertHall", "MultiStereo"
+  val upmixCenterWidth: Float = 0.35f,
+  val upmixSurroundLevelDb: Float = -3.0f,
+  val upmixLfeCrossoverHz: Float = 80.0f,
+  val upmixSurroundDelayMs: Float = 12.0f,
   val eqEnabled: Boolean = false,
   val eqPreampDb: Float = 0.0f,
   val eqBandsDb: List<Float> = List(10) { 0f },
@@ -182,6 +188,12 @@ data class ConfigUi(
     mc.put("center_gain_db", centerGainDb.toDouble())
     mc.put("surround_gain_db", surroundGainDb.toDouble())
     mc.put("crossfeed_amount", crossfeedAmount.toDouble())
+    mc.put("upmix_mode", upmixMode)
+    mc.put("upmix_algorithm", upmixAlgorithm)
+    mc.put("upmix_center_width", upmixCenterWidth.toDouble())
+    mc.put("upmix_surround_level_db", upmixSurroundLevelDb.toDouble())
+    mc.put("upmix_lfe_crossover_hz", upmixLfeCrossoverHz.toDouble())
+    mc.put("upmix_surround_delay_ms", upmixSurroundDelayMs.toDouble())
     root.put("multichannel", mc)
 
     val eq = JSONObject()
@@ -221,8 +233,11 @@ data class SonoraState(
   val outputSampleRate: Int = 48_000,
   val desiredOutputRate: Int = 48_000,
   val sourceChannels: Int = 2,
+  val activeChannels: Int = 2,
+  val activeChannelLabels: List<String> = listOf("FL", "FR"),
   val outputChannels: Int = 2,
   val upsampled: Boolean = false,
+  val upmixed: Boolean = false,
   val downmixed: Boolean = false,
   val muted: Boolean = false,
   val trackInfo: TrackInfoUi? = null,
@@ -235,6 +250,7 @@ data class SonoraState(
   val playingPlaylistId: String? = null,
   val currentIndex: Int? = null,
   val playlists: List<PlaylistUi> = emptyList(),
+  val upNext: List<PlaylistEntryUi> = emptyList(),
   val lyrics: LyricsUi? = null,
   val lyricsOffsetMs: Long = 0L,
   val coverRevision: Long = 0L,
@@ -355,6 +371,39 @@ object SonoraJsonParser {
         }
       }
 
+      val upNext = buildList {
+        val uArr = root.optJSONArray("up_next")
+        if (uArr != null) {
+          for (j in 0 until uArr.length()) {
+            val e = uArr.optJSONObject(j) ?: continue
+            add(
+              PlaylistEntryUi(
+                path = e.optString("path"),
+                title = e.optString("title"),
+                artist = e.optString("artist"),
+                album = e.optString("album"),
+                duration = e.optDouble("duration", 0.0),
+                sampleRate = e.optInt("sample_rate", 0),
+                bitDepth = e.optInt("bit_depth", 16),
+                channels = e.optInt("channels", 2),
+                format = e.optString("format"),
+                codec = e.optString("codec"),
+                isDsd = e.optBoolean("is_dsd", false),
+                isHires = e.optBoolean("is_hires", false),
+                isDemo = e.optBoolean("is_demo", false),
+              )
+            )
+          }
+        }
+      }
+
+      val actLabelsArr = root.optJSONArray("active_channel_labels")
+      val actLabels = buildList {
+        if (actLabelsArr != null) {
+          for (i in 0 until actLabelsArr.length()) add(actLabelsArr.optString(i))
+        }
+      }.ifEmpty { trackInfo?.channelLabels ?: listOf("FL", "FR") }
+
       val lyrObj = root.optJSONObject("lyrics")
       val lyrics = lyrObj?.let { l ->
         val synced = buildList {
@@ -389,8 +438,11 @@ object SonoraJsonParser {
         outputSampleRate = root.optInt("output_sample_rate", 48_000),
         desiredOutputRate = root.optInt("desired_output_rate", 48_000),
         sourceChannels = root.optInt("source_channels", 2),
+        activeChannels = root.optInt("active_channels", trackInfo?.channels ?: 2),
+        activeChannelLabels = actLabels,
         outputChannels = root.optInt("output_channels", 2),
         upsampled = root.optBoolean("upsampled", false),
+        upmixed = root.optBoolean("upmixed", false),
         downmixed = root.optBoolean("downmixed", false),
         muted = root.optBoolean("muted", false),
         trackInfo = trackInfo,
@@ -403,6 +455,7 @@ object SonoraJsonParser {
         playingPlaylistId = if (root.isNull("playing_playlist_id")) null else root.optString("playing_playlist_id"),
         currentIndex = if (root.isNull("current_index")) null else root.optInt("current_index"),
         playlists = playlists,
+        upNext = upNext,
         lyrics = lyrics,
         lyricsOffsetMs = root.optLong("lyrics_offset_ms", 0L),
         coverRevision = root.optLong("cover_revision", 0L),
@@ -455,6 +508,12 @@ object SonoraJsonParser {
       centerGainDb = mc?.optDouble("center_gain_db", -3.0)?.toFloat() ?: -3.0f,
       surroundGainDb = mc?.optDouble("surround_gain_db", -3.0)?.toFloat() ?: -3.0f,
       crossfeedAmount = mc?.optDouble("crossfeed_amount", 0.25)?.toFloat() ?: 0.25f,
+      upmixMode = mc?.optString("upmix_mode", "Off") ?: "Off",
+      upmixAlgorithm = mc?.optString("upmix_algorithm", "StudioSurround") ?: "StudioSurround",
+      upmixCenterWidth = mc?.optDouble("upmix_center_width", 0.35)?.toFloat() ?: 0.35f,
+      upmixSurroundLevelDb = mc?.optDouble("upmix_surround_level_db", -3.0)?.toFloat() ?: -3.0f,
+      upmixLfeCrossoverHz = mc?.optDouble("upmix_lfe_crossover_hz", 80.0)?.toFloat() ?: 80.0f,
+      upmixSurroundDelayMs = mc?.optDouble("upmix_surround_delay_ms", 12.0)?.toFloat() ?: 12.0f,
       eqEnabled = eq?.optBoolean("enabled", false) ?: false,
       eqPreampDb = eq?.optDouble("preamp_db", 0.0)?.toFloat() ?: 0.0f,
       eqBandsDb = bands,

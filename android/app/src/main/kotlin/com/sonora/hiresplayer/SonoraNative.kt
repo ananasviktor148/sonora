@@ -21,6 +21,11 @@ object SonoraNative {
   external fun nativeNext(userTriggered: Boolean)
   external fun nativePrev()
   external fun nativeLoadTrack(playlistId: String, index: Int, autoplay: Boolean)
+  external fun nativeQueuePlayNext(playlistId: String, index: Int)
+  external fun nativeQueueAddUpNext(playlistId: String, index: Int)
+  external fun nativePlayUpNextAt(pos: Int)
+  external fun nativeRemoveUpNext(pos: Int)
+  external fun nativeClearUpNext()
 
   external fun nativeSetVolume(vol: Float)
   external fun nativeSetMuted(muted: Boolean)

@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -169,6 +170,15 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
   val openLyricsFile = { lyricsPicker.launch(arrayOf("*/*")) }
 
   SonoraTheme(themeMode = state.config.themeMode) {
+  val activity = LocalContext.current as? ComponentActivity
+  val isDarkNow = atelierDarkMode
+  SideEffect {
+    val barArgb = Ground.toArgb()
+    activity?.enableEdgeToEdge(
+      statusBarStyle = if (isDarkNow) SystemBarStyle.dark(barArgb) else SystemBarStyle.light(barArgb, barArgb),
+      navigationBarStyle = if (isDarkNow) SystemBarStyle.dark(barArgb) else SystemBarStyle.light(barArgb, barArgb),
+    )
+  }
   Scaffold(
     containerColor = Ground,
     topBar = {
@@ -205,6 +215,21 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
             fontSize = 9.5.sp,
             color = InkMute,
           )
+          Spacer(Modifier.width(6.dp))
+          Box(
+            modifier = Modifier
+              .clip(RoundedCornerShape(3.dp))
+              .background(Ground)
+              .border(1.dp, Rule, RoundedCornerShape(3.dp))
+              .padding(horizontal = 5.dp, vertical = 2.dp),
+          ) {
+            Text(
+              text = "v1.2.1",
+              fontFamily = TechnicalMono,
+              fontSize = 8.5.sp,
+              color = InkMute,
+            )
+          }
           Spacer(Modifier.weight(1f))
 
           val themeLbl = when (state.config.themeMode) {
@@ -303,7 +328,7 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
           horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
           MobileTab.entries.forEach { tab ->
@@ -314,14 +339,17 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
                 .weight(1f)
                 .clip(RoundedCornerShape(4.dp))
                 .background(if (selected) SurfaceAlt else androidx.compose.ui.graphics.Color.Transparent)
-                .border(
-                  1.dp,
-                  if (selected) Signal else androidx.compose.ui.graphics.Color.Transparent,
-                  RoundedCornerShape(4.dp),
-                )
                 .clickable { activeTab = tab }
-                .padding(vertical = 7.dp),
+                .padding(top = 4.dp, bottom = 7.dp),
             ) {
+              Box(
+                modifier = Modifier
+                  .width(24.dp)
+                  .height(2.dp)
+                  .clip(RoundedCornerShape(1.dp))
+                  .background(if (selected) Signal else androidx.compose.ui.graphics.Color.Transparent),
+              )
+              Spacer(Modifier.height(4.dp))
               Text(
                 text = tab.code,
                 fontFamily = TechnicalMono,
@@ -376,6 +404,11 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
           state = state,
           onOpenAudioFiles = openAudioFiles,
           onPlayTrack = { pid, idx -> vm.loadTrack(pid, idx, true) },
+          onQueuePlayNext = { pid, idx -> vm.queuePlayNext(pid, idx) },
+          onQueueAddUpNext = { pid, idx -> vm.queueAddUpNext(pid, idx) },
+          onPlayUpNextAt = { vm.playUpNextAt(it) },
+          onRemoveUpNext = { vm.removeUpNext(it) },
+          onClearUpNext = { vm.clearUpNext() },
           onCreatePlaylist = { name, copy, seed -> vm.createPlaylist(name, copy, seed) },
           onSwitchPlaylist = { vm.switchPlaylist(it) },
           onRenamePlaylist = { id, name -> vm.renamePlaylist(id, name) },

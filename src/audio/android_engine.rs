@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use std::collections::VecDeque;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,7 @@ use crate::audio::decoder::{
 use crate::audio::demo::{
     demo_spec_for_path, demo_track_info, generate_swiss_cover_rgba, DEMO_CATALOG,
 };
+use crate::audio::dsd::default_channel_labels;
 use crate::audio::dsp::{
     ChannelMuteSolo, MultiChannelRouter, SpectrumAnalyzer, StreamingUpsampler, TenBandEq,
     SPECTRUM_BANDS,
@@ -88,8 +90,11 @@ pub struct MobileSnapshot {
     pub output_sample_rate: u32,
     pub desired_output_rate: u32,
     pub source_channels: u16,
+    pub active_channels: u16,
+    pub active_channel_labels: Vec<String>,
     pub output_channels: u16,
     pub upsampled: bool,
+    pub upmixed: bool,
     pub downmixed: bool,
     pub muted: bool,
     pub track_info: Option<MobileTrackInfo>,
@@ -102,6 +107,7 @@ pub struct MobileSnapshot {
     pub playing_playlist_id: Option<String>,
     pub current_index: Option<usize>,
     pub playlists: Vec<Playlist>,
+    pub up_next: Vec<PlaylistEntry>,
     pub lyrics: Option<LyricsDocument>,
     pub lyrics_offset_ms: i64,
     pub cover_revision: u64,
@@ -123,6 +129,7 @@ pub struct SonoraMobileEngine {
     pub playing_playlist_id: Option<String>,
     pub current_index: Option<usize>,
     shuffle_deck: ShuffleDeck,
+    up_next_queue: VecDeque<(String, PlaylistEntry)>,
 
     decoder: Option<Box<dyn StreamingDecoder>>,
     props: Option<StreamProperties>,
@@ -200,6 +207,7 @@ impl SonoraMobileEngine {
             playing_playlist_id: None,
             current_index: None,
             shuffle_deck: ShuffleDeck::new(),
+            up_next_queue: VecDeque::new(),
             decoder: None,
             props: None,
             track_info: None,
@@ -408,8 +416,7 @@ impl SonoraMobileEngine {
             };
 
             match next {
-                Ok(Some(mut planar)) => {
-                    MultiChannelRouter::apply_mute_solo(&mut planar, &self.mute_solo);
+                Ok(Some(planar)) => {
                     self.visualizer.push_planar(&planar);
 
                     let mut processed = if let Some(ref mut up) = self.upsampler {
@@ -436,12 +443,21 @@ impl SonoraMobileEngine {
                         self.output_rate,
                         &self.config.plugins,
                     );
-                    if self.config.multichannel.upmix_mode != UpmixMode::Off {
+                    let upmix_active = self.config.multichannel.upmix_mode != UpmixMode::Off;
+                    if upmix_active {
                         processed = self.router.upmix_planar(
                             &processed,
                             self.output_rate,
                             &self.config.multichannel,
                         );
+                    }
+                    let has_mute_solo = self.mute_solo.muted.iter().any(|&m| m)
+                        || self.mute_solo.solo.iter().any(|&s| s);
+                    if has_mute_solo {
+                        MultiChannelRouter::apply_mute_solo(&mut processed, &self.mute_solo);
+                    }
+                    if upmix_active || has_mute_solo {
+                        self.visualizer.push_meters(&processed);
                     }
 
                     self.pending_interleaved = self.router.mix_to_interleaved(
@@ -472,6 +488,7 @@ impl SonoraMobileEngine {
                                         &self.config.multichannel,
                                     );
                                 }
+                                MultiChannelRouter::apply_mute_solo(&mut tail, &self.mute_solo);
                                 self.pending_interleaved = self.router.mix_to_interleaved(
                                     &tail,
                                     channels,
@@ -703,12 +720,76 @@ impl SonoraMobileEngine {
         self.library.active_id.clone()
     }
 
+    pub fn queue_play_next(&mut self, playlist_id: &str, index: usize) {
+        let Some(entry) = self
+            .library
+            .get(playlist_id)
+            .and_then(|p| p.tracks.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let title = entry.title.clone();
+        self.up_next_queue.retain(|(_, e)| e.path != entry.path);
+        self.up_next_queue
+            .push_front((playlist_id.to_string(), entry));
+        self.set_toast(format!("PLAY NEXT · {}", title));
+    }
+
+    pub fn queue_add_up_next(&mut self, playlist_id: &str, index: usize) {
+        let Some(entry) = self
+            .library
+            .get(playlist_id)
+            .and_then(|p| p.tracks.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let title = entry.title.clone();
+        self.up_next_queue.retain(|(_, e)| e.path != entry.path);
+        self.up_next_queue
+            .push_back((playlist_id.to_string(), entry));
+        self.set_toast(format!("UP NEXT (#{}) · {}", self.up_next_queue.len(), title));
+    }
+
+    pub fn play_up_next_at(&mut self, pos: usize) {
+        if let Some((pid, entry)) = self.up_next_queue.remove(pos) {
+            self.play_up_next_item(pid, entry);
+        }
+    }
+
+    pub fn remove_up_next(&mut self, pos: usize) {
+        self.up_next_queue.remove(pos);
+    }
+
+    pub fn clear_up_next(&mut self) {
+        self.up_next_queue.clear();
+        self.set_toast("UP NEXT QUEUE · CLEARED");
+    }
+
+    fn play_up_next_item(&mut self, pid: String, entry: PlaylistEntry) {
+        if let Some(idx) = self
+            .library
+            .get(&pid)
+            .and_then(|pl| pl.tracks.iter().position(|t| t.path == entry.path))
+        {
+            self.load_track(&pid, idx, true);
+            return;
+        }
+        let found = self.library.playlists.iter().find_map(|pl| {
+            pl.tracks
+                .iter()
+                .position(|t| t.path == entry.path)
+                .map(|idx| (pl.id.clone(), idx))
+        });
+        if let Some((other_pid, idx)) = found {
+            self.load_track(&other_pid, idx, true);
+        }
+    }
+
     pub fn next_track(&mut self, user_triggered: bool) {
         let pid = self.playback_playlist_id();
         let len = self.library.get(&pid).map(|p| p.tracks.len()).unwrap_or(0);
-        if len == 0 {
-            return;
-        }
         if !user_triggered
             && matches!(self.config.repeat_mode, RepeatMode::One | RepeatMode::Once)
         {
@@ -716,10 +797,19 @@ impl SonoraMobileEngine {
                 self.config.repeat_mode = RepeatMode::Off;
                 self.config.save();
             }
-            if let Some(idx) = self.current_index {
-                self.load_track(&pid, idx.min(len - 1), true);
-                return;
+            if len > 0 {
+                if let Some(idx) = self.current_index {
+                    self.load_track(&pid, idx.min(len - 1), true);
+                    return;
+                }
             }
+        }
+        if let Some((q_pid, q_entry)) = self.up_next_queue.pop_front() {
+            self.play_up_next_item(q_pid, q_entry);
+            return;
+        }
+        if len == 0 {
+            return;
         }
         if self.config.shuffle && len > 1 {
             let allow_wrap = user_triggered;
@@ -1459,8 +1549,27 @@ impl SonoraMobileEngine {
         self.poll_pending_auto_volume();
 
         let active_dsp_names = self.plugin_chain.active_names();
-        let (src_sr, src_ch, upsampled, downmixed, signal_path) = if let Some(ref props) = self.props
-        {
+        let (
+            src_sr,
+            src_ch,
+            active_ch,
+            active_ch_labels,
+            upsampled,
+            upmixed,
+            downmixed,
+            signal_path,
+        ) = if let Some(ref props) = self.props {
+            let act_ch = self
+                .config
+                .multichannel
+                .upmix_mode
+                .target_channels(props.channels);
+            let is_upmixed = act_ch > props.channels;
+            let act_labels = if is_upmixed {
+                default_channel_labels(act_ch)
+            } else {
+                props.channel_labels.clone()
+            };
             let sp = build_signal_path_str(
                 props,
                 self.output_rate,
@@ -1474,12 +1583,25 @@ impl SonoraMobileEngine {
             (
                 props.source_sample_rate,
                 props.channels,
+                act_ch,
+                act_labels,
                 self.output_rate > props.decoded_sample_rate,
-                self.output_channels < props.channels,
+                is_upmixed,
+                self.output_channels < act_ch,
                 sp,
             )
         } else {
-            (0, 0, false, false, SignalPath::default())
+            let act_ch = self.config.multichannel.upmix_mode.target_channels(2);
+            (
+                0,
+                0,
+                act_ch,
+                default_channel_labels(act_ch),
+                false,
+                act_ch > 2,
+                false,
+                SignalPath::default(),
+            )
         };
 
         MobileSnapshot {
@@ -1490,8 +1612,11 @@ impl SonoraMobileEngine {
             output_sample_rate: self.output_rate,
             desired_output_rate: self.desired_output_rate,
             source_channels: src_ch,
+            active_channels: active_ch,
+            active_channel_labels: active_ch_labels,
             output_channels: self.output_channels,
             upsampled,
+            upmixed,
             downmixed,
             muted: self.muted,
             track_info: self.track_info.as_ref().map(MobileTrackInfo::from),
@@ -1504,6 +1629,7 @@ impl SonoraMobileEngine {
             playing_playlist_id: self.playing_playlist_id.clone(),
             current_index: self.current_index,
             playlists: self.library.playlists.clone(),
+            up_next: self.up_next_queue.iter().map(|(_, e)| e.clone()).collect(),
             lyrics: self.lyrics.clone(),
             lyrics_offset_ms: self.lyrics_offset_ms,
             cover_revision: self.cover_revision,

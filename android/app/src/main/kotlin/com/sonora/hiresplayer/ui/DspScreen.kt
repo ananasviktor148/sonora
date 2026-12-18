@@ -1,14 +1,19 @@
 package com.sonora.hiresplayer.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -26,6 +31,7 @@ fun DspScreen(
 ) {
   val scroll = rememberScrollState()
   val cfg = state.config
+  var advOpen by remember { mutableStateOf(false) }
 
   Column(
     modifier = Modifier
@@ -34,13 +40,66 @@ fun DspScreen(
       .padding(horizontal = 16.dp, vertical = 14.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp),
   ) {
-    // ── 01 / 64-Bit Sinc Upsampler ──
-    SwissModuleCard(index = "01", title = "HI-RES SINC UPSAMPLER · 64-BIT INTERNAL") {
+    // ── 01 / Atelier R1 Quick Audio Profiles & 64-Bit Sinc Upsampler ──
+    SwissModuleCard(index = "01", title = "AUDIO PROFILES & 64-BIT SINC UPSAMPLER") {
       Text(
-        text = "Select integer oversampling ratio or fixed target rate (up to 192 kHz on Android AudioTrack). Changes apply seamlessly at the current playhead.",
+        text = "Pick a one-tap profile or customize integer oversampling up to 192 kHz on Android AudioTrack.",
         fontSize = 12.sp,
         color = InkDim,
       )
+      Spacer(Modifier.height(10.dp))
+
+      val isBitPerfect = cfg.upsampleMode == "Bypass" && cfg.autoVolMode == "Off"
+      val isHiResSmooth = cfg.upsampleMode == "Factor2x" && cfg.resamplerQuality == "Audiophile"
+      val isStudioMax = cfg.upsampleMode == "Fixed" && cfg.upsampleFixedRate == 192_000 && cfg.resamplerQuality == "Reference"
+
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ProfileCard(
+          title = "BIT-PERFECT",
+          subtitle = "Original rate · No DSP",
+          selected = isBitPerfect,
+          accent = Mint,
+          modifier = Modifier.weight(1f),
+        ) {
+          onUpdateConfig {
+            it.copy(upsampleMode = "Bypass", headroomDb = 0.0f, autoVolMode = "Off")
+          }
+        }
+        ProfileCard(
+          title = "HI-RES 2×",
+          subtitle = "2× Sinc · Smooth",
+          selected = isHiResSmooth,
+          accent = Signal,
+          modifier = Modifier.weight(1f),
+        ) {
+          onUpdateConfig {
+            it.copy(
+              upsampleMode = "Factor2x",
+              resamplerQuality = "Audiophile",
+              filterRolloff = "Sharp",
+              headroomDb = -1.0f,
+            )
+          }
+        }
+        ProfileCard(
+          title = "STUDIO MAX",
+          subtitle = "192 kHz · 512-tap",
+          selected = isStudioMax,
+          accent = Brass,
+          modifier = Modifier.weight(1f),
+        ) {
+          onUpdateConfig {
+            it.copy(
+              upsampleMode = "Fixed",
+              upsampleFixedRate = 192_000,
+              resamplerQuality = "Reference",
+              filterRolloff = "Sharp",
+              headroomDb = -1.0f,
+            )
+          }
+        }
+      }
+
       Spacer(Modifier.height(12.dp))
 
       SwissKicker("MODE")
@@ -86,59 +145,88 @@ fun DspScreen(
       }
 
       Spacer(Modifier.height(12.dp))
-      SwissKicker("FILTER QUALITY")
-      Spacer(Modifier.height(6.dp))
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(
-          "Fast" to "FAST (64-TAP)",
-          "High" to "HIGH (128-TAP)",
-          "Audiophile" to "AUDIOPHILE (256)",
-          "Reference" to "REFERENCE (512)",
-        ).forEach { (id, lbl) ->
-          SwissToggleChip(
-            label = lbl,
-            selected = cfg.resamplerQuality == id,
-            accent = Signal,
-            onClick = { onUpdateConfig { it.copy(resamplerQuality = id) } },
-          )
-        }
-      }
-
-      Spacer(Modifier.height(12.dp))
-      SwissKicker("FILTER ROLL-OFF")
-      Spacer(Modifier.height(6.dp))
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(
-          "Sharp" to "SHARP (0.95)",
-          "Balanced" to "BALANCED (0.91)",
-          "Gentle" to "GENTLE (0.85)",
-        ).forEach { (id, lbl) ->
-          SwissToggleChip(
-            label = lbl,
-            selected = cfg.filterRolloff == id,
-            accent = Brass,
-            onClick = { onUpdateConfig { it.copy(filterRolloff = id) } },
-          )
-        }
-      }
-
-      Spacer(Modifier.height(12.dp))
-      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        SwissKicker("DIGITAL HEADROOM")
-        Text(String.format("%.1f dB", cfg.headroomDb), fontFamily = TechnicalMono, fontSize = 11.sp, color = Ink)
-      }
-      SwissSlider(
-        value = cfg.headroomDb,
-        onValueChange = { v -> onUpdateConfig { it.copy(headroomDb = v) } },
-        valueRange = -6.0f..0.0f,
-      )
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(
-          checked = cfg.softClip,
-          onCheckedChange = { c -> onUpdateConfig { it.copy(softClip = c) } },
-          colors = CheckboxDefaults.colors(checkedColor = Signal),
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(5.dp))
+          .background(Ground)
+          .border(1.dp, Rule, RoundedCornerShape(5.dp))
+          .clickable { advOpen = !advOpen }
+          .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = if (advOpen) "▾  ADVANCED AUDIO ENGINE" else "▸  ADVANCED AUDIO ENGINE",
+          fontFamily = TechnicalMono,
+          fontSize = 10.sp,
+          fontWeight = FontWeight.Bold,
+          color = InkDim,
+          modifier = Modifier.weight(1f),
         )
-        Text("Soft-Clip Peak Limiter", fontSize = 12.5.sp, color = InkDim)
+        Text(
+          text = "${cfg.resamplerQuality.uppercase()} · ${cfg.filterRolloff.uppercase()}",
+          fontFamily = TechnicalMono,
+          fontSize = 9.5.sp,
+          color = InkMute,
+        )
+      }
+
+      if (advOpen) {
+        Spacer(Modifier.height(12.dp))
+        SwissKicker("FILTER QUALITY")
+        Spacer(Modifier.height(6.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          listOf(
+            "Fast" to "FAST (64-TAP)",
+            "High" to "HIGH (128-TAP)",
+            "Audiophile" to "AUDIOPHILE (256)",
+            "Reference" to "REFERENCE (512)",
+          ).forEach { (id, lbl) ->
+            SwissToggleChip(
+              label = lbl,
+              selected = cfg.resamplerQuality == id,
+              accent = Signal,
+              onClick = { onUpdateConfig { it.copy(resamplerQuality = id) } },
+            )
+          }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        SwissKicker("FILTER ROLL-OFF")
+        Spacer(Modifier.height(6.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          listOf(
+            "Sharp" to "SHARP (0.95)",
+            "Balanced" to "BALANCED (0.91)",
+            "Gentle" to "GENTLE (0.85)",
+          ).forEach { (id, lbl) ->
+            SwissToggleChip(
+              label = lbl,
+              selected = cfg.filterRolloff == id,
+              accent = Brass,
+              onClick = { onUpdateConfig { it.copy(filterRolloff = id) } },
+            )
+          }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+          SwissKicker("DIGITAL HEADROOM")
+          Text(String.format("%.1f dB", cfg.headroomDb), fontFamily = TechnicalMono, fontSize = 11.sp, color = Ink)
+        }
+        SwissSlider(
+          value = cfg.headroomDb,
+          onValueChange = { v -> onUpdateConfig { it.copy(headroomDb = v) } },
+          valueRange = -6.0f..0.0f,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Checkbox(
+            checked = cfg.softClip,
+            onCheckedChange = { c -> onUpdateConfig { it.copy(softClip = c) } },
+            colors = CheckboxDefaults.colors(checkedColor = Signal),
+          )
+          Text("Soft-Clip Peak Limiter", fontSize = 12.5.sp, color = InkDim)
+        }
       }
     }
 
@@ -328,6 +416,42 @@ private fun TelemetryRow(
       fontSize = 10.5.sp,
       fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
       color = color,
+    )
+  }
+}
+
+@Composable
+private fun ProfileCard(
+  title: String,
+  subtitle: String,
+  selected: Boolean,
+  accent: androidx.compose.ui.graphics.Color,
+  modifier: Modifier = Modifier,
+  onClick: () -> Unit,
+) {
+  Column(
+    modifier = modifier
+      .clip(RoundedCornerShape(6.dp))
+      .background(if (selected) SurfaceAlt else Ground)
+      .border(1.dp, if (selected) accent else Rule, RoundedCornerShape(6.dp))
+      .clickable { onClick() }
+      .padding(horizontal = 8.dp, vertical = 9.dp),
+  ) {
+    Text(
+      text = title,
+      fontFamily = TechnicalMono,
+      fontSize = 9.5.sp,
+      fontWeight = FontWeight.Bold,
+      color = if (selected) accent else Ink,
+      maxLines = 1,
+    )
+    Spacer(Modifier.height(3.dp))
+    Text(
+      text = subtitle,
+      fontSize = 9.5.sp,
+      lineHeight = 12.sp,
+      color = InkMute,
+      maxLines = 2,
     )
   }
 }

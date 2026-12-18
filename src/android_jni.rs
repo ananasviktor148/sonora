@@ -198,6 +198,62 @@ pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeLoadTrack(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeQueuePlayNext(
+    mut env: JNIEnv,
+    _cls: JClass,
+    playlist_id: JString,
+    index: jint,
+) {
+    let pid = jstr_to_string(&mut env, playlist_id);
+    if index >= 0 {
+        with_engine(|eng| eng.queue_play_next(&pid, index as usize));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeQueueAddUpNext(
+    mut env: JNIEnv,
+    _cls: JClass,
+    playlist_id: JString,
+    index: jint,
+) {
+    let pid = jstr_to_string(&mut env, playlist_id);
+    if index >= 0 {
+        with_engine(|eng| eng.queue_add_up_next(&pid, index as usize));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativePlayUpNextAt(
+    _env: JNIEnv,
+    _cls: JClass,
+    pos: jint,
+) {
+    if pos >= 0 {
+        with_engine(|eng| eng.play_up_next_at(pos as usize));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeRemoveUpNext(
+    _env: JNIEnv,
+    _cls: JClass,
+    pos: jint,
+) {
+    if pos >= 0 {
+        with_engine(|eng| eng.remove_up_next(pos as usize));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeClearUpNext(
+    _env: JNIEnv,
+    _cls: JClass,
+) {
+    with_engine(|eng| eng.clear_up_next());
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeSetVolume(
     _env: JNIEnv,
     _cls: JClass,

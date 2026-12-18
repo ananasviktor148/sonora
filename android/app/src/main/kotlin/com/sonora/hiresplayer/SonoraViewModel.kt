@@ -127,6 +127,16 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   fun seekTo(seconds: Double) = runEngineAction(refreshService = true) { SonoraNative.nativeSeek(seconds) }
   fun loadTrack(playlistId: String, index: Int, autoplay: Boolean = true) =
     runEngineAction(refreshService = true) { SonoraNative.nativeLoadTrack(playlistId, index, autoplay) }
+  fun queuePlayNext(playlistId: String, index: Int) =
+    runEngineAction { SonoraNative.nativeQueuePlayNext(playlistId, index) }
+  fun queueAddUpNext(playlistId: String, index: Int) =
+    runEngineAction { SonoraNative.nativeQueueAddUpNext(playlistId, index) }
+  fun playUpNextAt(pos: Int) =
+    runEngineAction(refreshService = true) { SonoraNative.nativePlayUpNextAt(pos) }
+  fun removeUpNext(pos: Int) =
+    runEngineAction { SonoraNative.nativeRemoveUpNext(pos) }
+  fun clearUpNext() =
+    runEngineAction { SonoraNative.nativeClearUpNext() }
 
   fun setVolume(vol: Float) = runEngineAction { SonoraNative.nativeSetVolume(vol) }
   fun toggleMute() = runEngineAction { SonoraNative.nativeSetMuted(!_state.value.muted) }

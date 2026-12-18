@@ -185,27 +185,32 @@ fun NowPlayingScreen(
 
       Spacer(Modifier.height(14.dp))
 
-      // 2x2 Specification Grid
-      val rateText = if (state.outputSampleRate > 0 && state.outputSampleRate != info.sampleRate) {
-        "${formatRate(info.sampleRate)} → ${formatRate(state.outputSampleRate)}"
-      } else formatRate(info.sampleRate)
-      val bitText = if (info.isDsd) "1-BIT DSD" else "${info.bitDepth}-BIT PCM"
-      val chText = if (state.outputChannels > 0 && state.outputChannels != info.channels) {
-        "${info.channels} → ${state.outputChannels}CH"
-      } else info.channelLayout.uppercase()
+      // ── Atelier R1 3-Row Studio Patchbay Telemetry Strip (IN → DSP → OUT) ──
+      val inDepth = if (info.isDsd) "1-bit DSD" else "${info.bitDepth}-bit PCM"
+      val inSummary = "${info.format} · ${formatRate(info.sampleRate)} / $inDepth · ${info.channels}CH"
 
-      SwissSubGroup(fillColor = Ground) {
-        Row(modifier = Modifier.fillMaxWidth()) {
-          SpecCell("FORMAT", "${info.format} · ${info.codec}", Ink, Modifier.weight(1f))
-          Spacer(Modifier.width(12.dp))
-          SpecCell("SAMPLE RATE", rateText, if (state.upsampled) Signal else Ink, Modifier.weight(1f))
+      val dspParts = buildList {
+        if (state.upsampled) add("Upsampler ${formatRate(state.outputSampleRate)}")
+        if (state.config.eqEnabled) add("EQ ${state.config.eqPresetName}")
+        if (state.config.autoVolMode != "Off" && state.autoVolume.active) {
+          add(String.format("AutoVol %+.1f dB", state.autoVolume.appliedGainDb))
         }
-        Spacer(Modifier.height(10.dp))
-        Row(modifier = Modifier.fillMaxWidth()) {
-          SpecCell("DEPTH", bitText, if (info.isDsd) Brass else Ink, Modifier.weight(1f))
-          Spacer(Modifier.width(12.dp))
-          SpecCell("CHANNELS", chText, Ink, Modifier.weight(1f))
-        }
+        if (state.upmixed) add("Upmix ${state.sourceChannels}→${state.activeChannels}CH")
+        if (state.downmixed) add("Matrix ${state.activeChannels}→${state.outputChannels}CH")
+      }
+      val dspSummary = if (dspParts.isEmpty()) {
+        if (state.signalPath.bitPerfect) "Bit-Perfect Direct" else "Direct Bypass"
+      } else {
+        dspParts.joinToString(" · ")
+      }
+      val outSummary = "${formatRate(state.outputSampleRate)} / 32-bit float · ${state.outputChannels}CH"
+
+      SwissSubGroup(fillColor = Well, borderColor = Rule) {
+        PatchbayRow("IN", inSummary, Ink)
+        Spacer(Modifier.height(5.dp))
+        PatchbayRow("DSP", dspSummary, if (dspParts.isNotEmpty() || state.signalPath.bitPerfect) Mint else InkMute)
+        Spacer(Modifier.height(5.dp))
+        PatchbayRow("OUT", outSummary, Ink)
       }
 
       Spacer(Modifier.height(14.dp))
@@ -226,32 +231,29 @@ fun NowPlayingScreen(
 
       Spacer(Modifier.height(12.dp))
 
-      // Hardware Transport Row
+      // Atelier R1 Variant D Tactile Hardware Transport Dock
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        SwissGhostButton(
+        AtelierTransportChip(
           label = "SHUF",
           onClick = onToggleShuffle,
-          accent = if (state.config.shuffle) Signal else null,
+          activeAccent = if (state.config.shuffle) Brass else null,
         )
-        SwissSecondaryButton("⏮", onClick = onPrev)
-        SwissPrimaryButton(
-          label = if (state.isPlaying) "⏸ PAUSE" else "▶ PLAY",
+        AtelierTransportChip("⏮", onClick = onPrev)
+        AtelierPlayDialButton(
+          isPlaying = state.isPlaying,
           onClick = onTogglePlayPause,
-          fillColor = if (state.isPlaying) Ink else Signal,
-          textColor = Ground,
-          modifier = Modifier.width(104.dp).height(40.dp),
         )
-        SwissSecondaryButton("⏭", onClick = onNext)
+        AtelierTransportChip("⏭", onClick = onNext)
         val (repLbl, repAccent) = when (state.config.repeatMode) {
           "One" -> "RPT" to Brass
           "Once" -> "RPT 1" to Mint
           else -> "RPT" to null
         }
-        SwissGhostButton(label = repLbl, onClick = onCycleRepeat, accent = repAccent)
+        AtelierTransportChip(label = repLbl, onClick = onCycleRepeat, activeAccent = repAccent)
       }
 
       Spacer(Modifier.height(12.dp))
@@ -321,8 +323,22 @@ fun NowPlayingScreen(
           accent = if (state.config.upsampleMode != "Bypass") Signal else null,
         )
 
+        if (state.config.upmixMode != "Off") {
+          val upmixShort = when (state.config.upmixMode) {
+            "Quad40" -> "4.0"
+            "Surround51" -> "5.1"
+            "Surround71" -> "7.1"
+            else -> state.config.upmixMode
+          }
+          SwissSecondaryButton(
+            label = "UPMIX · $upmixShort",
+            onClick = onJumpToEq,
+            accent = Mint,
+          )
+        }
+
         SwissSecondaryButton(
-          label = if (state.config.eqEnabled) "EQ · ${state.config.eqPresetName.uppercase()}" else "EQ · BYPASS",
+          label = if (state.config.eqEnabled) "EQ · ${state.config.eqPresetName.uppercase()}" else "EQ · FLAT",
           onClick = onJumpToEq,
           accent = if (state.config.eqEnabled) Brass else null,
         )
@@ -331,17 +347,26 @@ fun NowPlayingScreen(
       }
     }
 
-    // ── 01 / Real-Time 48-Band FFT Spectrum Analyzer ──
-    SwissModuleCard(index = "01", title = "REAL-TIME SPECTRUM · 2048-PT FFT") {
+    // ── 01 / Atelier R1 Ink Curve Spectrum Analyzer ──
+    SwissModuleCard(index = "01", title = "SPECTRUM ANALYZER · INK CURVE FFT") {
       SpectrumAnalyzerCanvas(visualizer = visualizer)
     }
 
-    // ── 02 / Multi-Channel Peak / RMS Meter Bridge ──
-    val chCount = info.channels.coerceIn(1, 8)
-    SwissModuleCard(index = "02", title = "CHANNEL METERS · ${info.channelLayout.uppercase()}") {
+    // ── 02 / Multi-Channel Peak / RMS Meter Bridge (expands live for 4.0 / 5.1 / 7.1 upmix) ──
+    val chCount = state.activeChannels.coerceIn(1, 8)
+    val chLabels = state.activeChannelLabels
+    val layoutName = when (chCount) {
+      1 -> "MONO (1.0)"
+      2 -> "STEREO (2.0)"
+      4 -> "QUAD (4.0)"
+      6 -> "SURROUND (5.1)"
+      8 -> "SURROUND (7.1)"
+      else -> "${chCount}CH"
+    } + if (state.upmixed) " · UPMIXED" else ""
+    SwissModuleCard(index = "02", title = "CHANNEL METER BRIDGE · $layoutName") {
       Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         for (ch in 0 until chCount) {
-          val lbl = info.channelLabels.getOrElse(ch) { "CH${ch + 1}" }
+          val lbl = chLabels.getOrElse(ch) { "CH${ch + 1}" }
           ChannelMeterBar(
             label = lbl,
             peak = visualizer.getOrElse(96 + ch) { 0f },
@@ -394,18 +419,25 @@ fun NowPlayingScreen(
 }
 
 @Composable
-private fun SpecCell(label: String, value: String, valueColor: androidx.compose.ui.graphics.Color, modifier: Modifier) {
-  Column(modifier = modifier) {
-    Text(label, fontFamily = TechnicalMono, fontSize = 9.sp, color = InkMute)
-    Spacer(Modifier.height(2.dp))
+private fun PatchbayRow(label: String, value: String, valueColor: androidx.compose.ui.graphics.Color) {
+  Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Text(
+      text = label,
+      fontFamily = TechnicalMono,
+      fontSize = 9.5.sp,
+      fontWeight = FontWeight.Bold,
+      color = InkMute,
+      modifier = Modifier.width(34.dp),
+    )
     Text(
       text = value,
       fontFamily = TechnicalMono,
-      fontSize = 11.sp,
-      fontWeight = FontWeight.Bold,
+      fontSize = 10.5.sp,
+      fontWeight = FontWeight.Medium,
       color = valueColor,
-      maxLines = 1,
+      maxLines = 2,
       overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.weight(1f),
     )
   }
 }

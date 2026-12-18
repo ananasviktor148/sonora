@@ -24,6 +24,11 @@ fun PlaylistsScreen(
   state: SonoraState,
   onOpenAudioFiles: () -> Unit,
   onPlayTrack: (playlistId: String, index: Int) -> Unit,
+  onQueuePlayNext: (playlistId: String, index: Int) -> Unit,
+  onQueueAddUpNext: (playlistId: String, index: Int) -> Unit,
+  onPlayUpNextAt: (pos: Int) -> Unit,
+  onRemoveUpNext: (pos: Int) -> Unit,
+  onClearUpNext: () -> Unit,
   onCreatePlaylist: (name: String, copyCurrent: Boolean, seedIndex: Int) -> Unit,
   onSwitchPlaylist: (id: String) -> Unit,
   onRenamePlaylist: (id: String, newName: String) -> Unit,
@@ -215,6 +220,67 @@ fun PlaylistsScreen(
 
     Spacer(Modifier.height(10.dp))
 
+    // ── Compact UP NEXT Queue Drawer (shown when user queues tracks) ──
+    if (state.upNext.isNotEmpty()) {
+      SwissSubGroup(fillColor = Surface, borderColor = RuleStrong) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          SwissKicker("UP NEXT · ${state.upNext.size}", color = Signal, modifier = Modifier.weight(1f))
+          Text(
+            text = "CLEAR",
+            fontFamily = TechnicalMono,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = InkMute,
+            modifier = Modifier
+              .clip(RoundedCornerShape(3.dp))
+              .clickable { onClearUpNext() }
+              .padding(horizontal = 6.dp, vertical = 2.dp),
+          )
+        }
+        Spacer(Modifier.height(6.dp))
+        state.upNext.take(4).forEachIndexed { qi, item ->
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(4.dp))
+              .clickable { onPlayUpNextAt(qi) }
+              .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "#${qi + 1}",
+              fontFamily = TechnicalMono,
+              fontSize = 10.sp,
+              fontWeight = FontWeight.Bold,
+              color = Signal,
+              modifier = Modifier.width(26.dp),
+            )
+            Text(
+              text = item.title,
+              fontSize = 12.sp,
+              color = Ink,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+            Text(
+              text = "×",
+              fontFamily = TechnicalMono,
+              fontSize = 14.sp,
+              color = InkMute,
+              modifier = Modifier
+                .clickable { onRemoveUpNext(qi) }
+                .padding(horizontal = 6.dp),
+            )
+          }
+        }
+      }
+      Spacer(Modifier.height(10.dp))
+    }
+
     if (activeTracks.isEmpty()) {
       SwissSubGroup(fillColor = Surface) {
         Column(
@@ -297,7 +363,44 @@ fun PlaylistsScreen(
                 )
               }
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
+            val queuedPos = state.upNext.indexOfFirst { it.path == entry.path }
+            if (queuedPos >= 0) {
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(3.dp))
+                  .background(Well)
+                  .border(1.dp, Signal, RoundedCornerShape(3.dp))
+                  .clickable { onQueuePlayNext(activeId, origIdx) }
+                  .padding(horizontal = 6.dp, vertical = 3.dp),
+              ) {
+                Text(
+                  text = "#${queuedPos + 1}",
+                  fontFamily = TechnicalMono,
+                  fontSize = 9.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = Signal,
+                )
+              }
+            } else if (!isCur) {
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(3.dp))
+                  .background(SurfaceAlt)
+                  .border(1.dp, RuleStrong, RoundedCornerShape(3.dp))
+                  .clickable { onQueuePlayNext(activeId, origIdx) }
+                  .padding(horizontal = 6.dp, vertical = 3.dp),
+              ) {
+                Text(
+                  text = "NEXT",
+                  fontFamily = TechnicalMono,
+                  fontSize = 8.5.sp,
+                  fontWeight = FontWeight.Bold,
+                  color = InkDim,
+                )
+              }
+            }
+            Spacer(Modifier.width(6.dp))
             if (entry.duration > 0.0) {
               Text(
                 text = formatTime(entry.duration),
@@ -330,6 +433,21 @@ fun PlaylistsScreen(
                     onPlayTrack(activeId, origIdx)
                   },
                 )
+                DropdownMenuItem(
+                  text = { Text("Play Next", color = Signal, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) },
+                  onClick = {
+                    rowMenuOpen = false
+                    onQueuePlayNext(activeId, origIdx)
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Add to Up Next Queue", color = Ink, fontSize = 13.sp) },
+                  onClick = {
+                    rowMenuOpen = false
+                    onQueueAddUpNext(activeId, origIdx)
+                  },
+                )
+                HorizontalDivider(color = Rule)
                 DropdownMenuItem(
                   text = { Text("Add to Playlist…", color = Brass, fontSize = 13.sp) },
                   onClick = {

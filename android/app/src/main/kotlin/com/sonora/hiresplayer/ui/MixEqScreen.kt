@@ -105,11 +105,20 @@ fun MixEqScreen(
 
       Spacer(Modifier.height(10.dp))
       SwissSubGroup(fillColor = Ground) {
-        val chCount = (info?.channels ?: 2).coerceIn(1, 8)
-        SwissKicker("CHANNEL CONSOLE (${info?.channelLayout?.uppercase() ?: "STEREO"})", color = Brass)
+        val chCount = state.activeChannels.coerceIn(1, 8)
+        val chLabels = state.activeChannelLabels
+        val chLayout = when (chCount) {
+          1 -> "MONO (1.0)"
+          2 -> "STEREO (2.0)"
+          4 -> "QUAD (4.0)"
+          6 -> "SURROUND (5.1)"
+          8 -> "SURROUND (7.1)"
+          else -> "${chCount}CH"
+        } + if (state.upmixed) " · UPMIXED" else ""
+        SwissKicker("CHANNEL CONSOLE ($chLayout)", color = Brass)
         Spacer(Modifier.height(8.dp))
         for (ch in 0 until chCount) {
-          val lbl = info?.channelLabels?.getOrElse(ch) { "CH${ch + 1}" } ?: "CH${ch + 1}"
+          val lbl = chLabels.getOrElse(ch) { "CH${ch + 1}" }
           MiniChannelClickableRow(
             label = lbl,
             peak = visualizer.getOrElse(96 + ch) { 0f },
@@ -124,17 +133,113 @@ fun MixEqScreen(
       }
     }
 
-    // ── 02 / 10-Band 64-Bit Parametric Equalizer ──
+    // ── 02 / 64-Bit Multi-Channel Upmixer (Stereo → 4.0 / 5.1 / 7.1) ──
     SwissModuleCard(
       index = "02",
-      title = "10-BAND 64-BIT EQUALIZER",
-      headerAction = {
-        SwissToggleChip(
-          label = if (cfg.eqEnabled) "ACTIVE ●" else "BYPASS ○",
-          selected = cfg.eqEnabled,
-          accent = Brass,
-          onClick = { onUpdateConfig { it.copy(eqEnabled = !it.eqEnabled) } },
+      title = "MULTI-CHANNEL UPMIXER · 4.0 / 5.1 / 7.1",
+    ) {
+      Text(
+        text = "64-bit psychoacoustic stereo-to-surround upmixer with constant-power Mid/Side center extraction, 24 dB/oct Linkwitz-Riley LFE crossover, and Haas surround delay lines.",
+        fontSize = 12.sp,
+        color = InkDim,
+      )
+      Spacer(Modifier.height(10.dp))
+
+      SwissKicker("UPMIX TARGET")
+      Spacer(Modifier.height(6.dp))
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(
+          "Off" to "OFF (SOURCE)",
+          "Quad40" to "4.0 QUAD",
+          "Surround51" to "5.1 SURROUND",
+          "Surround71" to "7.1 SURROUND",
+        ).forEach { (id, lbl) ->
+          SwissToggleChip(
+            label = lbl,
+            selected = cfg.upmixMode == id,
+            accent = Signal,
+            onClick = { onUpdateConfig { it.copy(upmixMode = id) } },
+          )
+        }
+      }
+
+      if (cfg.upmixMode != "Off") {
+        Spacer(Modifier.height(8.dp))
+        Text(
+          text = "Virtual surround stage active — folded cleanly to headphones/speakers via ${cfg.downmixMode} (live Solo/Mute active in Channel Console above).",
+          fontFamily = TechnicalMono,
+          fontSize = 10.sp,
+          color = Mint,
         )
+        Spacer(Modifier.height(10.dp))
+
+        SwissKicker("ALGORITHM")
+        Spacer(Modifier.height(6.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          listOf(
+            "StudioSurround" to "STUDIO SURROUND (M/S)",
+            "ConcertHall" to "CONCERT HALL",
+            "MultiStereo" to "MULTI-STEREO",
+          ).forEach { (id, lbl) ->
+            SwissToggleChip(
+              label = lbl,
+              selected = cfg.upmixAlgorithm == id,
+              accent = Mint,
+              onClick = { onUpdateConfig { it.copy(upmixAlgorithm = id) } },
+            )
+          }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        LabeledValueSliderRow(
+          label = "CENTER WIDTH",
+          valueText = String.format("%.2f", cfg.upmixCenterWidth),
+          value = cfg.upmixCenterWidth,
+          range = 0f..1f,
+          accent = Mint,
+        ) { v -> onUpdateConfig { it.copy(upmixCenterWidth = v) } }
+
+        LabeledSliderRow("SURROUND LEVEL", cfg.upmixSurroundLevelDb, -12f..3f, " dB", accent = Mint) { v ->
+          onUpdateConfig { it.copy(upmixSurroundLevelDb = v) }
+        }
+
+        LabeledValueSliderRow(
+          label = "LFE CROSSOVER (LR4)",
+          valueText = String.format("%.0f Hz", cfg.upmixLfeCrossoverHz),
+          value = cfg.upmixLfeCrossoverHz,
+          range = 40f..160f,
+          accent = Brass,
+        ) { v -> onUpdateConfig { it.copy(upmixLfeCrossoverHz = v) } }
+
+        LabeledValueSliderRow(
+          label = "SURROUND HAAS DELAY",
+          valueText = String.format("%.1f ms", cfg.upmixSurroundDelayMs),
+          value = cfg.upmixSurroundDelayMs,
+          range = 0f..25f,
+          accent = Signal,
+        ) { v -> onUpdateConfig { it.copy(upmixSurroundDelayMs = v) } }
+      }
+    }
+
+    // ── 03 / Peace 10-Band 64-Bit Parametric Equalizer ──
+    SwissModuleCard(
+      index = "03",
+      title = "PEACE 10-BAND 64-BIT EQUALIZER",
+      headerAction = {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          SwissToggleChip(
+            label = if (cfg.eqPreventClipping) "NO-CLIP" else "CLIP OFF",
+            selected = cfg.eqPreventClipping,
+            accent = Mint,
+            onClick = { onUpdateConfig { it.copy(eqPreventClipping = !it.eqPreventClipping) } },
+          )
+          SwissToggleChip(
+            label = if (cfg.eqEnabled) "ACTIVE ●" else "BYPASS ○",
+            selected = cfg.eqEnabled,
+            accent = Brass,
+            onClick = { onUpdateConfig { it.copy(eqEnabled = !it.eqEnabled) } },
+          )
+        }
       },
     ) {
       SwissKicker("PRESETS")
@@ -211,8 +316,59 @@ fun MixEqScreen(
             )
           }
         }
+
+        Spacer(Modifier.height(8.dp))
+        SwissHairline()
+        Spacer(Modifier.height(8.dp))
+
+        // Peace Stereo Effects: Balance, Swap L/R, Mono Sum
+        LabeledValueSliderRow(
+          label = "L / R BALANCE",
+          valueText = when {
+            cfg.eqBalance < -0.02f -> String.format("L %.0f%%", -cfg.eqBalance * 100f)
+            cfg.eqBalance > 0.02f -> String.format("R %.0f%%", cfg.eqBalance * 100f)
+            else -> "CENTER"
+          },
+          value = cfg.eqBalance,
+          range = -1f..1f,
+          accent = Brass,
+        ) { v -> onUpdateConfig { it.copy(eqEnabled = true, eqBalance = v) } }
+
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          SwissToggleChip(
+            label = "SWAP L/R",
+            selected = cfg.eqSwapLr,
+            accent = Signal,
+            onClick = { onUpdateConfig { it.copy(eqEnabled = true, eqSwapLr = !it.eqSwapLr) } },
+          )
+          SwissToggleChip(
+            label = "MONO SUM",
+            selected = cfg.eqMono,
+            accent = Brass,
+            onClick = { onUpdateConfig { it.copy(eqEnabled = true, eqMono = !it.eqMono) } },
+          )
+        }
       }
     }
+  }
+}
+
+@Composable
+private fun LabeledValueSliderRow(
+  label: String,
+  valueText: String,
+  value: Float,
+  range: ClosedFloatingPointRange<Float>,
+  accent: androidx.compose.ui.graphics.Color = Signal,
+  onChange: (Float) -> Unit,
+) {
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+      SwissKicker(label)
+      Text(valueText, fontFamily = TechnicalMono, fontSize = 10.5.sp, color = Ink)
+    }
+    SwissSlider(value = value, onValueChange = onChange, valueRange = range, accent = accent)
   }
 }
 

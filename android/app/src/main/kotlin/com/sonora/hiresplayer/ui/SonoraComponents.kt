@@ -20,7 +20,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -345,6 +350,93 @@ fun SwissScrubBar(
 }
 
 @Composable
+fun AtelierPlayDialButton(
+  isPlaying: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    onClick = onClick,
+    shape = androidx.compose.foundation.shape.CircleShape,
+    color = Signal,
+    border = BorderStroke(1.dp, Signal),
+    modifier = modifier.size(52.dp),
+  ) {
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+      Canvas(modifier = Modifier.size(20.dp)) {
+        val glyphColor = Color(0xFFFDFCF9)
+        if (isPlaying) {
+          val bw = size.width * 0.24f
+          val bh = size.height * 0.72f
+          val top = (size.height - bh) * 0.5f
+          drawRoundRect(
+            color = glyphColor,
+            topLeft = Offset(size.width * 0.20f, top),
+            size = Size(bw, bh),
+            cornerRadius = CornerRadius(2f, 2f),
+          )
+          drawRoundRect(
+            color = glyphColor,
+            topLeft = Offset(size.width * 0.56f, top),
+            size = Size(bw, bh),
+            cornerRadius = CornerRadius(2f, 2f),
+          )
+        } else {
+          val path = Path().apply {
+            moveTo(size.width * 0.26f, size.height * 0.14f)
+            lineTo(size.width * 0.84f, size.height * 0.50f)
+            lineTo(size.width * 0.26f, size.height * 0.86f)
+            close()
+          }
+          drawPath(path, color = glyphColor)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun AtelierTransportChip(
+  label: String,
+  onClick: () -> Unit,
+  activeAccent: Color? = null,
+  modifier: Modifier = Modifier,
+) {
+  val isActive = activeAccent != null
+  Surface(
+    onClick = onClick,
+    shape = RoundedCornerShape(8.dp),
+    color = if (isActive) SurfaceAlt else Ground,
+    border = BorderStroke(1.dp, activeAccent ?: Rule),
+    modifier = modifier.height(40.dp),
+  ) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.Center,
+      modifier = Modifier.padding(horizontal = 10.dp),
+    ) {
+      Text(
+        text = label,
+        fontFamily = TechnicalMono,
+        fontSize = 11.sp,
+        fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+        color = activeAccent ?: InkDim,
+        maxLines = 1,
+      )
+      if (isActive) {
+        Spacer(Modifier.height(2.dp))
+        Box(
+          modifier = Modifier
+            .size(4.dp)
+            .clip(androidx.compose.foundation.shape.CircleShape)
+            .background(activeAccent!!),
+        )
+      }
+    }
+  }
+}
+
+@Composable
 fun SpectrumAnalyzerCanvas(
   visualizer: FloatArray,
   modifier: Modifier = Modifier,
@@ -352,47 +444,89 @@ fun SpectrumAnalyzerCanvas(
   Column(
     modifier = modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(5.dp))
+      .clip(RoundedCornerShape(6.dp))
       .background(Well)
-      .border(1.dp, Rule, RoundedCornerShape(5.dp))
-      .padding(horizontal = 10.dp, vertical = 10.dp),
+      .border(1.dp, Rule, RoundedCornerShape(6.dp))
+      .padding(horizontal = 12.dp, vertical = 10.dp),
   ) {
     Canvas(
       modifier = Modifier
         .fillMaxWidth()
-        .height(118.dp),
+        .height(126.dp),
     ) {
       val bands = 48
-      val gridColor = Color(0xFF141419)
-      for (i in 1..3) {
-        val y = size.height * (i / 4f)
-        drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
+      val padTop = 6.dp.toPx()
+      val padBot = 4.dp.toPx()
+      val plotH = (size.height - padTop - padBot).coerceAtLeast(12f)
+      val baseY = padTop + plotH
+
+      // Calibrated 0 / -20 / -40 / -60 dB hairline grid
+      for (i in 0..3) {
+        val y = padTop + plotH * (i / 3f)
+        drawLine(Rule.copy(alpha = 0.55f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
       }
 
-      val slotW = size.width / bands
-      val barW = (slotW * 0.64f).coerceAtLeast(2f)
-      for (i in 0 until bands) {
+      val stepX = size.width / (bands - 1).coerceAtLeast(1)
+      val pts = Array(bands) { i ->
         val v = visualizer.getOrElse(i) { 0f }.coerceIn(0f, 1f)
+        Offset(i * stepX, baseY - v * plotH)
+      }
+
+      // Smooth Atelier R1 Ink Curve + translucent fill
+      val linePath = Path().apply {
+        moveTo(pts[0].x, pts[0].y)
+        for (i in 1 until bands) {
+          val prev = pts[i - 1]
+          val cur = pts[i]
+          val midX = (prev.x + cur.x) * 0.5f
+          cubicTo(midX, prev.y, midX, cur.y, cur.x, cur.y)
+        }
+      }
+      val fillPath = Path().apply {
+        addPath(linePath)
+        lineTo(size.width, baseY)
+        lineTo(0f, baseY)
+        close()
+      }
+
+      drawPath(
+        path = fillPath,
+        brush = Brush.verticalGradient(
+          colors = listOf(
+            Signal.copy(alpha = if (atelierDarkMode) 0.30f else 0.22f),
+            Ink.copy(alpha = if (atelierDarkMode) 0.04f else 0.05f),
+          ),
+          startY = padTop,
+          endY = baseY,
+        ),
+      )
+
+      drawPath(
+        path = linePath,
+        color = Ink,
+        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+      )
+
+      // Crisp vermilion peak-hold markers
+      val markerHalf = (stepX * 0.28f).coerceIn(1.5f, 4.dp.toPx())
+      for (i in 0 until bands) {
         val pk = visualizer.getOrElse(bands + i) { 0f }.coerceIn(0f, 1f)
-        val x0 = i * slotW + (slotW - barW) * 0.5f
-        val h = v * (size.height - 6f)
-        val col = when {
-          v > 0.78f -> Signal
-          v > 0.45f -> Brass
-          else -> Color(0xFFACACB2)
-        }
-        if (h > 1f) {
-          drawRect(col, Offset(x0, size.height - h), Size(barW, h))
-        }
-        if (pk > 0.02f) {
-          val py = size.height - pk * (size.height - 6f)
-          drawLine(Signal, Offset(x0, py), Offset(x0 + barW, py), strokeWidth = 1.5.dp.toPx())
+        if (pk > 0.03f) {
+          val py = baseY - pk * plotH
+          val cx = pts[i].x
+          drawLine(
+            color = Signal,
+            start = Offset((cx - markerHalf).coerceAtLeast(0f), py),
+            end = Offset((cx + markerHalf).coerceAtMost(size.width), py),
+            strokeWidth = 1.6.dp.toPx(),
+            cap = StrokeCap.Round,
+          )
         }
       }
     }
     Spacer(Modifier.height(6.dp))
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-      listOf("30HZ", "120HZ", "500HZ", "1.5KHZ", "6KHZ", "20KHZ").forEach { lbl ->
+      listOf("24HZ", "100HZ", "500HZ", "2KHZ", "8KHZ", "20KHZ").forEach { lbl ->
         Text(lbl, fontFamily = TechnicalMono, fontSize = 8.5.sp, color = InkMute)
       }
     }
@@ -433,7 +567,7 @@ fun ChannelMeterBar(
         .border(1.dp, Rule, RoundedCornerShape(2.dp)),
     ) {
       if (pk > 0.001f) {
-        val col = if (pk > 0.92f) Alert else if (pk > 0.72f) Signal else Color(0xFF4A4A54)
+        val col = if (pk > 0.92f) Alert else if (pk > 0.72f) Signal else RuleStrong
         drawRect(col, Offset.Zero, Size(size.width * pk, size.height))
       }
       if (r > 0.001f) {
