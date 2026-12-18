@@ -73,12 +73,13 @@ object SonoraUpdater {
   const val GITHUB_RELEASES_PAGE = "https://github.com/ananasviktor148/sonora/releases"
   const val AUTO_CHECK_INTERVAL_SECS = 6L * 3600L
 
-  const val CURRENT_RELEASE_TITLE = "Sonora v1.2.1 — Atelier R1 Android, Multi-Channel Upmixer & Auto-Update"
+  const val CURRENT_RELEASE_TITLE = "Sonora v1.2.2 — Folder Playlist Import, Atelier R1 & Auto-Update"
   const val CURRENT_RELEASE_NOTES = """## Highlights
+- **Select Folder on Playlist Creation**: Tap `+ NEW` → `SELECT FOLDER` (or `+ FOLDER`) to import an entire music folder into a playlist in one tap, with automatic playlist naming, zero-copy direct storage playback, and `.m3u8` track ordering.
+- **Built-In Android Auto-Updater**: Checks GitHub Releases, downloads signed ARM64 APKs with live progress, launches Android's package installer in one tap, and opens What's New patch notes after updating.
 - **Atelier R1 Android Redesign**: Smooth Ink Curve 2048-pt FFT analyzer, 3-row IN/DSP/OUT studio patchbay, circular vermilion Variant D transport dial, dynamic Light/Dark system bars, and one-tap Quick Audio Profiles.
 - **64-Bit Multi-Channel Upmixer (4.0 / 5.1 / 7.1)**: Real-time stereo-to-surround expansion with Mid/Side center extraction, 24 dB/oct Linkwitz-Riley LFE crossover, Haas surround delay lines, and live 4/6/8-channel VU meters & Mute/Solo.
 - **Play Next & Up Next Queue**: Tap `NEXT` on any track row (or use the row menu) to queue tracks to play next, with a live `UP NEXT` drawer in Playlists.
-- **Built-In Android Auto-Updater**: Checks GitHub Releases, downloads signed ARM64 APKs with live progress, launches Android's package installer in one tap, and opens What's New patch notes after updating.
 
 ## Peace EQ & Engine
 - **Peace EQ Controls**: Added Prevent Clipping (`NO-CLIP`), L/R Balance, Swap L/R, and Mono Sum controls.

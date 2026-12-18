@@ -19,15 +19,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const CURRENT_RELEASE_TITLE: &str = "Sonora v1.2.1 — Play Next & Patch Notes Polish";
-pub const CURRENT_RELEASE_NOTES: &str = r###"## Fixes & Improvements
-- **Reliable Playlist `NEXT` Button**: Fixed hover focus flicker on playlist track rows so the `NEXT` quick-queue button stays visible and clicks cleanly without accidentally triggering row double-click.
-- **Full-Height Patch Notes Dialog**: Expanded the in-app **What's New** window to fill the center stage height so all highlights and engine improvements are readable at a glance without cramped scrolling.
+pub const CURRENT_RELEASE_TITLE: &str = "Sonora v1.2.2 — Android Atelier R1, Folder Import & Auto-Update";
+pub const CURRENT_RELEASE_NOTES: &str = r###"## Android Highlights
+- **Select Folder on Playlist Creation**: Pick any music folder directly inside `+ NEW` playlist (or `+ FOLDER`) with automatic playlist naming, zero-copy direct storage playback, and automatic `.m3u8` track ordering.
+- **Built-In Android Auto-Updater & Patch Notes**: Checks GitHub Releases automatically, downloads signed ARM64 APKs with live progress, launches Android's package installer in one tap, and opens What's New patch notes after updating.
+- **Atelier R1 Android Redesign**: Ink Curve 2048-pt FFT analyzer, 3-row IN/DSP/OUT studio patchbay, circular vermilion Variant D transport dial, dynamic Light/Dark system bars, Quick Audio Profiles, 64-bit Multi-Channel Upmixer (4.0 / 5.1 / 7.1), Peace EQ controls, and Play Next queue.
 
-## Included from v1.2.0
-- **64-Bit Multi-Channel Upmixer (4.0 / 5.1 / 7.1)**: Real-time stereo/5.1 surround expansion with Mid/Side center extraction, 24 dB/oct Linkwitz-Riley LFE crossover, and Haas surround delay lines.
-- **Play Next & Up Next Queue**: Hover `NEXT` pill, right-click menu (`Play Next` / `Add to Up Next Queue`), and live sidebar **UP NEXT** drawer.
-- **Frame-Aligned Multi-Channel Ring Buffer**: Prevents partial-frame splits across all channel counts.
+## Desktop & Shared Engine
+- Includes all v1.2.1 Desktop fixes (reliable hover `NEXT` button and full-height What's New Patch Notes modal) and the frame-aligned 64-bit Multi-Channel Upmixer engine.
 "###;
 pub const GITHUB_REPO: &str = "ananasviktor148/sonora";
 pub const GITHUB_RELEASES_API: &str =
