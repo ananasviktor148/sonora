@@ -45,6 +45,17 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   private val _plugins = MutableStateFlow(PluginsSnapshotUi())
   val plugins: StateFlow<PluginsSnapshotUi> = _plugins.asStateFlow()
 
+  private val _updateState = MutableStateFlow<AndroidUpdateState>(AndroidUpdateState.Idle)
+  val updateState: StateFlow<AndroidUpdateState> = _updateState.asStateFlow()
+
+  private val _updatePrefs = MutableStateFlow(SonoraUpdater.loadPrefs(appContext))
+  val updatePrefs: StateFlow<UpdatePrefsUi> = _updatePrefs.asStateFlow()
+
+  private val _patchNotes = MutableStateFlow<PatchNotesDialogData?>(null)
+  val patchNotes: StateFlow<PatchNotesDialogData?> = _patchNotes.asStateFlow()
+
+  val installedVersion: String = SonoraUpdater.installedVersion(appContext)
+
   private var lastCoverRevision: Long = -1L
 
   init {
@@ -52,6 +63,13 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     SonoraPlaybackService.sendAction(appContext, SonoraPlaybackService.ACTION_START)
     refreshNow()
     startPollingLoops()
+    _patchNotes.value = SonoraUpdater.checkPostUpdatePatchNotes(appContext)
+    if (SonoraUpdater.shouldAutoCheck(_updatePrefs.value)) {
+      viewModelScope.launch(Dispatchers.IO) {
+        delay(2500L)
+        checkForUpdatesInternal(manual = false)
+      }
+    }
   }
 
   private fun startPollingLoops() {
@@ -386,6 +404,102 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   private fun shortHash(input: String): String {
     val md = MessageDigest.getInstance("SHA-256").digest(input.toByteArray())
     return md.take(5).joinToString("") { "%02x".format(it) }
+  }
+
+  fun checkForUpdates(manual: Boolean = true) {
+    if (_updateState.value.isBusy) return
+    viewModelScope.launch(Dispatchers.IO) {
+      checkForUpdatesInternal(manual)
+    }
+  }
+
+  private fun checkForUpdatesInternal(manual: Boolean) {
+    if (_updateState.value.isBusy) return
+    _updateState.value = AndroidUpdateState.Checking
+    try {
+      val release = SonoraUpdater.fetchLatestRelease()
+      val checkedAt = SonoraUpdater.markCheckedNow(appContext)
+      _updatePrefs.value = _updatePrefs.value.copy(lastCheckedSecs = checkedAt)
+
+      if (!SonoraUpdater.isNewerVersion(installedVersion, release.version)) {
+        _updateState.value = AndroidUpdateState.UpToDate(release.version, checkedAt)
+        return
+      }
+
+      val staged = SonoraUpdater.stagedApkFile(appContext, release)
+      if (staged != null) {
+        _updateState.value = AndroidUpdateState.ReadyToInstall(release, staged)
+        return
+      }
+
+      val prefs = _updatePrefs.value
+      val isSkipped = !manual && prefs.skippedVersion == release.version
+      if (!isSkipped && prefs.autoDownloadApk && release.downloadUrl != null) {
+        downloadReleaseInternal(release)
+      } else {
+        _updateState.value = AndroidUpdateState.Available(release)
+      }
+    } catch (e: Exception) {
+      if (manual) {
+        _updateState.value = AndroidUpdateState.Error(e.message ?: "Network error")
+      } else {
+        _updateState.value = AndroidUpdateState.Idle
+      }
+    }
+  }
+
+  fun downloadUpdate(release: AndroidReleaseInfo) {
+    if (_updateState.value.isBusy) return
+    viewModelScope.launch(Dispatchers.IO) {
+      downloadReleaseInternal(release)
+    }
+  }
+
+  private fun downloadReleaseInternal(release: AndroidReleaseInfo) {
+    _updateState.value = AndroidUpdateState.Downloading(release, 0L, release.assetSize)
+    try {
+      val apkFile = SonoraUpdater.downloadApk(appContext, release) { dl, total ->
+        _updateState.value = AndroidUpdateState.Downloading(release, dl, total)
+      }
+      _updateState.value = AndroidUpdateState.ReadyToInstall(release, apkFile)
+      showToast("SONORA v${release.version} READY TO INSTALL")
+    } catch (e: Exception) {
+      _updateState.value = AndroidUpdateState.Error(e.message ?: "Download failed")
+    }
+  }
+
+  fun installDownloadedApk(apkFile: File, release: AndroidReleaseInfo) {
+    val guidance = SonoraUpdater.launchApkInstaller(appContext, apkFile, release)
+    if (guidance != null) {
+      showToast(guidance)
+    }
+  }
+
+  fun updateAutoUpdatePrefs(transform: (UpdatePrefsUi) -> UpdatePrefsUi) {
+    val updated = transform(_updatePrefs.value)
+    _updatePrefs.value = updated
+    SonoraUpdater.savePrefs(appContext, updated)
+  }
+
+  fun skipUpdateVersion(version: String) {
+    updateAutoUpdatePrefs { it.copy(skippedVersion = version) }
+    showToast("SKIPPED SONORA v$version")
+  }
+
+  fun openCurrentPatchNotes() {
+    _patchNotes.value = PatchNotesDialogData(
+      version = installedVersion,
+      title = SonoraUpdater.CURRENT_RELEASE_TITLE,
+      notes = SonoraUpdater.CURRENT_RELEASE_NOTES,
+    )
+  }
+
+  fun dismissPatchNotes() {
+    _patchNotes.value = null
+  }
+
+  fun openExternalUrl(url: String) {
+    SonoraUpdater.openUrl(appContext, url)
   }
 
   private fun decodeTextAuto(bytes: ByteArray): String {

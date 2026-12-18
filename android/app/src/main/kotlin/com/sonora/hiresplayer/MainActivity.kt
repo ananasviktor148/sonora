@@ -139,8 +139,12 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
   val toast by vm.toastMessage.collectAsStateWithLifecycle()
   val fetchingLyrics by vm.fetchingLyrics.collectAsStateWithLifecycle()
   val pluginsState by vm.plugins.collectAsStateWithLifecycle()
+  val updateState by vm.updateState.collectAsStateWithLifecycle()
+  val updatePrefs by vm.updatePrefs.collectAsStateWithLifecycle()
+  val patchNotesData by vm.patchNotes.collectAsStateWithLifecycle()
 
   var activeTab by remember { mutableStateOf(MobileTab.Playing) }
+  var showUpdateDialog by remember { mutableStateOf(false) }
 
   val audioPicker = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -216,18 +220,26 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
             color = InkMute,
           )
           Spacer(Modifier.width(6.dp))
+          val (verText, verColor, verBorder) = when (val u = updateState) {
+            is AndroidUpdateState.Available -> Triple("↑ v${u.release.version}", Signal, Signal)
+            is AndroidUpdateState.Downloading -> Triple("↓ UPD", Brass, Brass)
+            is AndroidUpdateState.ReadyToInstall -> Triple("● v${u.release.version}", Mint, Mint)
+            else -> Triple("v${vm.installedVersion}", InkMute, Rule)
+          }
           Box(
             modifier = Modifier
               .clip(RoundedCornerShape(3.dp))
               .background(Ground)
-              .border(1.dp, Rule, RoundedCornerShape(3.dp))
-              .padding(horizontal = 5.dp, vertical = 2.dp),
+              .border(1.dp, verBorder, RoundedCornerShape(3.dp))
+              .clickable { showUpdateDialog = true }
+              .padding(horizontal = 6.dp, vertical = 3.dp),
           ) {
             Text(
-              text = "v1.2.1",
+              text = verText,
               fontFamily = TechnicalMono,
               fontSize = 8.5.sp,
-              color = InkMute,
+              fontWeight = if (updateState.releaseOrNull != null) FontWeight.Bold else FontWeight.Normal,
+              color = verColor,
             )
           }
           Spacer(Modifier.weight(1f))
@@ -480,6 +492,36 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
             color = Ink,
           )
         }
+      }
+
+      if (showUpdateDialog) {
+        SoftwareUpdatesDialog(
+          installedVersion = vm.installedVersion,
+          state = updateState,
+          prefs = updatePrefs,
+          onDismiss = { showUpdateDialog = false },
+          onCheckNow = { vm.checkForUpdates(manual = true) },
+          onDownload = { vm.downloadUpdate(it) },
+          onInstall = { apk, rel -> vm.installDownloadedApk(apk, rel) },
+          onSkip = {
+            vm.skipUpdateVersion(it)
+            showUpdateDialog = false
+          },
+          onToggleAutoCheck = { en -> vm.updateAutoUpdatePrefs { it.copy(autoCheckEnabled = en) } },
+          onToggleAutoDownload = { en -> vm.updateAutoUpdatePrefs { it.copy(autoDownloadApk = en) } },
+          onOpenPatchNotes = { vm.openCurrentPatchNotes() },
+          onOpenUrl = { vm.openExternalUrl(it) },
+        )
+      }
+
+      patchNotesData?.let { pn ->
+        PatchNotesDialog(
+          data = pn,
+          onDismiss = { vm.dismissPatchNotes() },
+          onOpenGitHub = {
+            vm.openExternalUrl("${SonoraUpdater.GITHUB_RELEASES_PAGE}/tag/v${pn.version}")
+          },
+        )
       }
     }
   }
