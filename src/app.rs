@@ -106,7 +106,7 @@ fn bg_well() -> egui::Color32 {
 #[inline(always)]
 fn border_subtle() -> egui::Color32 {
     if atelier_is_dark() {
-        egui::Color32::from_rgb(44, 43, 39) // #2C2B27 1px hairline
+        egui::Color32::from_rgb(46, 45, 40) // #2E2D28 1px hairline
     } else {
         egui::Color32::from_rgb(212, 208, 199) // #D4D0C7 1px hairline
     }
@@ -114,9 +114,9 @@ fn border_subtle() -> egui::Color32 {
 #[inline(always)]
 fn border_strong() -> egui::Color32 {
     if atelier_is_dark() {
-        egui::Color32::from_rgb(66, 64, 58) // #42403A dock & active border
+        egui::Color32::from_rgb(72, 70, 63) // #48463F dock & active border
     } else {
-        egui::Color32::from_rgb(196, 191, 181) // #C4BFB5 dock & active border
+        egui::Color32::from_rgb(184, 179, 168) // #B8B3A8 dock & active border
     }
 }
 #[inline(always)]
@@ -130,53 +130,73 @@ fn text_primary() -> egui::Color32 {
 #[inline(always)]
 fn text_secondary() -> egui::Color32 {
     if atelier_is_dark() {
-        egui::Color32::from_rgb(171, 167, 157) // #ABA79D
+        egui::Color32::from_rgb(184, 180, 170) // #B8B4AA WCAG AA
     } else {
-        egui::Color32::from_rgb(90, 88, 82) // #5A5852
+        egui::Color32::from_rgb(79, 77, 71) // #4F4D47 WCAG AA
     }
 }
 #[inline(always)]
 fn text_muted() -> egui::Color32 {
     if atelier_is_dark() {
-        egui::Color32::from_rgb(122, 119, 110) // #7A776E
+        egui::Color32::from_rgb(150, 146, 136) // #969288 WCAG AA (>=5.0:1)
     } else {
-        egui::Color32::from_rgb(138, 135, 126) // #8A877E
+        egui::Color32::from_rgb(95, 92, 84) // #5F5C54 WCAG AA (>=5.4:1)
     }
 }
 #[inline(always)]
 fn accent_signal() -> egui::Color32 {
     if atelier_is_dark() {
-        egui::Color32::from_rgb(234, 91, 45) // #EA5B2D Braun vermilion
+        egui::Color32::from_rgb(240, 106, 62) // #F06A3E Braun vermilion (dark AA)
     } else {
-        egui::Color32::from_rgb(228, 82, 36) // #E45224 Braun vermilion
+        egui::Color32::from_rgb(179, 56, 14) // #B3380E Braun vermilion (light AA >=4.56:1 on all surfaces)
     }
 }
 #[inline(always)]
 fn accent_signal_hover() -> egui::Color32 {
-    egui::Color32::from_rgb(245, 107, 61)
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(247, 123, 82) // #F77B52 hover lift (dark AA)
+    } else {
+        egui::Color32::from_rgb(158, 47, 11) // #9E2F0B hover press (light AA)
+    }
+}
+#[inline(always)]
+fn on_accent_signal() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(21, 21, 19) // #151513 high-contrast ink on #F06A3E
+    } else {
+        egui::Color32::WHITE // #FFFFFF high-contrast ink on #B3380E (6.02:1)
+    }
 }
 #[inline(always)]
 fn status_active() -> egui::Color32 {
     if atelier_is_dark() {
-        egui::Color32::from_rgb(76, 175, 80) // #4CAF50 active green LED
+        egui::Color32::from_rgb(94, 194, 105) // #5EC269 active green LED (dark AA)
     } else {
-        egui::Color32::from_rgb(46, 139, 87) // #2E8B57 high-contrast emerald
+        egui::Color32::from_rgb(27, 110, 64) // #1B6E40 high-contrast emerald (>=4.75:1 on all surfaces)
     }
 }
 #[inline(always)]
 fn status_warn() -> egui::Color32 {
     if atelier_is_dark() {
-        egui::Color32::from_rgb(232, 165, 75) // #E8A54B warm amber
+        egui::Color32::from_rgb(232, 170, 79) // #E8AA4F warm amber (dark AA)
     } else {
-        egui::Color32::from_rgb(196, 132, 24) // #C48418 readable amber on light
+        egui::Color32::from_rgb(135, 88, 0) // #875800 readable amber (>=5.6:1)
     }
 }
 #[inline(always)]
 fn status_danger() -> egui::Color32 {
     if atelier_is_dark() {
-        egui::Color32::from_rgb(239, 83, 80)
+        egui::Color32::from_rgb(244, 107, 104) // #F46B68 danger red (dark AA)
     } else {
-        egui::Color32::from_rgb(214, 54, 56)
+        egui::Color32::from_rgb(184, 36, 38) // #B82426 danger red (>=4.80:1 on all surfaces)
+    }
+}
+#[inline(always)]
+fn on_status_danger() -> egui::Color32 {
+    if atelier_is_dark() {
+        egui::Color32::from_rgb(21, 21, 19) // #151513 high-contrast ink on #F46B68
+    } else {
+        egui::Color32::WHITE // #FFFFFF high-contrast ink on #B82426 (6.33:1)
     }
 }
 
@@ -240,6 +260,13 @@ struct ClearedPlaylistUndo {
     was_playing_index: Option<usize>,
 }
 
+#[derive(Debug, Clone)]
+struct PendingPlaylistDelete {
+    playlist_id: String,
+    playlist_name: String,
+    track_count: usize,
+}
+
 pub struct AudioPlayerApp {
     engine: AudioEngine,
     config: AppConfig,
@@ -297,6 +324,7 @@ pub struct AudioPlayerApp {
 
     // Safe Undo & Notifications
     cleared_playlist_undo: Option<ClearedPlaylistUndo>,
+    pending_delete_playlist: Option<PendingPlaylistDelete>,
     toast: Option<ToastMessage>,
 
     // Custom Plugins Host & UI State
@@ -451,6 +479,7 @@ impl AudioPlayerApp {
             recording_hotkey: None,
             focus_search_requested: false,
             cleared_playlist_undo: None,
+            pending_delete_playlist: None,
             toast: None,
             plugin_registry,
             plugins_snapshot: None,
@@ -1760,6 +1789,15 @@ impl AudioPlayerApp {
             return;
         }
 
+        // 3b. When the Delete Playlist confirmation modal is open, swallow playback hotkeys
+        //     and allow Escape to cancel safely.
+        if self.pending_delete_playlist.is_some() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.pending_delete_playlist = None;
+            }
+            return;
+        }
+
         // 4. Match in-app keyboard events against user-configured local bindings
         let typing = ctx.wants_keyboard_input();
         let mut quick_slash_search = false;
@@ -1970,7 +2008,7 @@ impl eframe::App for AudioPlayerApp {
             }
         }
 
-        self.render_macos_title_bar(ctx);
+        self.render_window_title_bar(ctx);
         self.render_top_bar(ctx);
         self.render_bottom_transport(ctx);
         self.render_playlist_sidebar(ctx);
@@ -1990,6 +2028,9 @@ impl eframe::App for AudioPlayerApp {
         }
         if self.show_patch_notes_modal {
             self.render_patch_notes_modal(ctx);
+        }
+        if self.pending_delete_playlist.is_some() {
+            self.render_delete_playlist_modal(ctx);
         }
 
         // Minimalist Swiss drop overlay (1px dashed/crisp frame, zero blur/drop shadow)
@@ -2035,7 +2076,7 @@ impl eframe::App for AudioPlayerApp {
 // ── UI Sections (Swiss Grid · Editorial · Tactile Minimal) ───────────────────
 
 impl AudioPlayerApp {
-    fn render_macos_title_bar(&mut self, ctx: &egui::Context) {
+    fn render_window_title_bar(&mut self, ctx: &egui::Context) {
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let is_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
 
@@ -2052,7 +2093,7 @@ impl AudioPlayerApp {
         };
         let top_highlight = border_subtle();
 
-        egui::TopBottomPanel::top("macos_title_bar")
+        egui::TopBottomPanel::top("window_title_bar")
             .exact_height(36.0)
             .frame(
                 egui::Frame::new()
@@ -2065,7 +2106,7 @@ impl AudioPlayerApp {
                 let painter = ui.painter();
                 let cy = rect.center().y;
 
-                // Subtle macOS dark-mode top specular hairline
+                // Subtle top specular hairline
                 painter.line_segment(
                     [
                         egui::pos2(rect.left(), rect.top() + 0.5),
@@ -2074,32 +2115,32 @@ impl AudioPlayerApp {
                     egui::Stroke::new(1.0_f32, top_highlight),
                 );
 
-                // ── Left: Authentic macOS Traffic Lights (Close / Minimize / Zoom) ──
-                let x0 = rect.left() + 20.0;
-                let spacing = 20.0;
-                let c_close = egui::pos2(x0, cy);
-                let c_min = egui::pos2(x0 + spacing, cy);
-                let c_zoom = egui::pos2(x0 + spacing * 2.0, cy);
-
-                let cluster_rect = egui::Rect::from_min_max(
-                    egui::pos2(rect.left() + 10.0, cy - 10.0),
-                    egui::pos2(x0 + spacing * 2.0 + 10.0, cy + 10.0),
+                // ── Right: Windows-Honest Atelier R1 Caption Controls (Minimize / Maximize / Close) ──
+                let btn_w = 46.0_f32;
+                let caption_left = rect.right() - btn_w * 3.0;
+                let min_rect = egui::Rect::from_min_max(
+                    egui::pos2(caption_left, rect.top()),
+                    egui::pos2(caption_left + btn_w, rect.bottom()),
                 );
-                let cluster_hovered = ui.rect_contains_pointer(cluster_rect);
-                let show_color = is_focused || cluster_hovered;
+                let max_rect = egui::Rect::from_min_max(
+                    egui::pos2(caption_left + btn_w, rect.top()),
+                    egui::pos2(caption_left + btn_w * 2.0, rect.bottom()),
+                );
+                let close_rect = egui::Rect::from_min_max(
+                    egui::pos2(caption_left + btn_w * 2.0, rect.top()),
+                    egui::pos2(rect.right(), rect.bottom()),
+                );
 
-                // Drag & double-click zone (excludes traffic lights and top resize strip)
+                // Drag & double-click zone (excludes right caption buttons and top resize strip)
                 let top_inset = if is_maximized { 0.0 } else { 5.0 };
+                let left_inset = if is_maximized { 0.0 } else { 5.0 };
                 let drag_rect = egui::Rect::from_min_max(
-                    egui::pos2(cluster_rect.right() + 4.0, rect.top() + top_inset),
-                    egui::pos2(
-                        rect.right() - if is_maximized { 0.0 } else { 5.0 },
-                        rect.bottom(),
-                    ),
+                    egui::pos2(rect.left() + left_inset, rect.top() + top_inset),
+                    egui::pos2(caption_left, rect.bottom()),
                 );
                 let drag_resp = ui.interact(
                     drag_rect,
-                    ui.id().with("macos_titlebar_drag"),
+                    ui.id().with("window_titlebar_drag"),
                     egui::Sense::click_and_drag(),
                 );
                 if drag_resp.double_clicked() {
@@ -2108,164 +2149,145 @@ impl AudioPlayerApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
 
-                // Helper interaction rects for the 3 traffic-light buttons
-                let close_resp = ui
-                    .interact(
-                        egui::Rect::from_center_size(c_close, egui::vec2(16.0, 16.0)),
-                        ui.id().with("macos_btn_close"),
-                        egui::Sense::click(),
-                    )
-                    .on_hover_text("Close");
+                // Windows caption button interactions
                 let min_resp = ui
-                    .interact(
-                        egui::Rect::from_center_size(c_min, egui::vec2(16.0, 16.0)),
-                        ui.id().with("macos_btn_minimize"),
-                        egui::Sense::click(),
-                    )
+                    .interact(min_rect, ui.id().with("win_btn_minimize"), egui::Sense::click())
                     .on_hover_text("Minimize");
-                let zoom_resp = ui
-                    .interact(
-                        egui::Rect::from_center_size(c_zoom, egui::vec2(16.0, 16.0)),
-                        ui.id().with("macos_btn_zoom"),
-                        egui::Sense::click(),
-                    )
-                    .on_hover_text(if is_maximized { "Restore" } else { "Zoom" });
+                let max_resp = ui
+                    .interact(max_rect, ui.id().with("win_btn_maximize"), egui::Sense::click())
+                    .on_hover_text(if is_maximized { "Restore" } else { "Maximize" });
+                let close_resp = ui
+                    .interact(close_rect, ui.id().with("win_btn_close"), egui::Sense::click())
+                    .on_hover_text("Close");
 
-                if close_resp.hovered() || min_resp.hovered() || zoom_resp.hovered() {
+                if min_resp.hovered() || max_resp.hovered() || close_resp.hovered() {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
 
-                let unfocused_fill = border_strong();
-                let unfocused_rim = border_subtle();
-                let r = 6.0_f32;
+                let idle_glyph = if is_focused {
+                    text_secondary()
+                } else {
+                    text_muted()
+                };
 
-                // 1. Close button (#FF5F57)
-                let close_fill = if !show_color {
-                    unfocused_fill
-                } else if close_resp.is_pointer_button_down_on() {
-                    egui::Color32::from_rgb(191, 73, 67)
+                // 1. Minimize
+                if min_resp.is_pointer_button_down_on() {
+                    painter.rect_filled(min_rect, egui::CornerRadius::ZERO, bg_control());
+                } else if min_resp.hovered() {
+                    painter.rect_filled(min_rect, egui::CornerRadius::ZERO, bg_control_hover());
+                }
+                let min_col = if min_resp.hovered() {
+                    text_primary()
                 } else {
-                    egui::Color32::from_rgb(255, 95, 87)
+                    idle_glyph
                 };
-                let close_rim = if !show_color {
-                    unfocused_rim
+                let mc = min_rect.center();
+                painter.line_segment(
+                    [egui::pos2(mc.x - 5.0, mc.y), egui::pos2(mc.x + 5.0, mc.y)],
+                    egui::Stroke::new(1.25_f32, min_col),
+                );
+
+                // 2. Maximize / Restore
+                if max_resp.is_pointer_button_down_on() {
+                    painter.rect_filled(max_rect, egui::CornerRadius::ZERO, bg_control());
+                } else if max_resp.hovered() {
+                    painter.rect_filled(max_rect, egui::CornerRadius::ZERO, bg_control_hover());
+                }
+                let max_col = if max_resp.hovered() {
+                    text_primary()
                 } else {
-                    egui::Color32::from_rgb(224, 68, 62)
+                    idle_glyph
                 };
-                painter.circle(c_close, r, close_fill, egui::Stroke::new(0.75_f32, close_rim));
-                if cluster_hovered {
-                    let g = egui::Stroke::new(1.35_f32, egui::Color32::from_rgb(90, 0, 0));
-                    let d = 2.6_f32;
+                let xc = max_rect.center();
+                if is_maximized {
+                    // Overlapping restore squares
+                    let front = egui::Rect::from_center_size(
+                        egui::pos2(xc.x - 1.0, xc.y + 1.0),
+                        egui::vec2(8.0, 8.0),
+                    );
+                    painter.rect_stroke(
+                        front,
+                        egui::CornerRadius::ZERO,
+                        egui::Stroke::new(1.2_f32, max_col),
+                        egui::StrokeKind::Inside,
+                    );
+                    let back_stroke = egui::Stroke::new(1.2_f32, max_col);
                     painter.line_segment(
-                        [c_close + egui::vec2(-d, -d), c_close + egui::vec2(d, d)],
-                        g,
+                        [
+                            egui::pos2(front.left() + 2.0, front.top() - 2.0),
+                            egui::pos2(front.right() + 2.0, front.top() - 2.0),
+                        ],
+                        back_stroke,
                     );
                     painter.line_segment(
-                        [c_close + egui::vec2(-d, d), c_close + egui::vec2(d, -d)],
-                        g,
+                        [
+                            egui::pos2(front.right() + 2.0, front.top() - 2.0),
+                            egui::pos2(front.right() + 2.0, front.bottom() - 2.0),
+                        ],
+                        back_stroke,
+                    );
+                } else {
+                    let sq = egui::Rect::from_center_size(xc, egui::vec2(9.0, 9.0));
+                    painter.rect_stroke(
+                        sq,
+                        egui::CornerRadius::ZERO,
+                        egui::Stroke::new(1.2_f32, max_col),
+                        egui::StrokeKind::Inside,
                     );
                 }
 
-                // 2. Minimize button (#FEBC2E)
-                let min_fill = if !show_color {
-                    unfocused_fill
-                } else if min_resp.is_pointer_button_down_on() {
-                    egui::Color32::from_rgb(191, 142, 34)
-                } else {
-                    egui::Color32::from_rgb(254, 188, 46)
-                };
-                let min_rim = if !show_color {
-                    unfocused_rim
-                } else {
-                    egui::Color32::from_rgb(222, 161, 35)
-                };
-                painter.circle(c_min, r, min_fill, egui::Stroke::new(0.75_f32, min_rim));
-                if cluster_hovered {
-                    let g = egui::Stroke::new(1.45_f32, egui::Color32::from_rgb(107, 69, 0));
-                    painter.line_segment(
-                        [c_min + egui::vec2(-3.2, 0.0), c_min + egui::vec2(3.2, 0.0)],
-                        g,
+                // 3. Close
+                let close_active = close_resp.hovered() || close_resp.is_pointer_button_down_on();
+                if close_resp.is_pointer_button_down_on() {
+                    painter.rect_filled(
+                        close_rect,
+                        egui::CornerRadius::ZERO,
+                        status_danger().linear_multiply(0.85),
                     );
+                } else if close_resp.hovered() {
+                    painter.rect_filled(close_rect, egui::CornerRadius::ZERO, status_danger());
                 }
-
-                // 3. Zoom / Maximize button (#28C840)
-                let zoom_fill = if !show_color {
-                    unfocused_fill
-                } else if zoom_resp.is_pointer_button_down_on() {
-                    egui::Color32::from_rgb(31, 154, 49)
+                let close_col = if close_active {
+                    on_status_danger()
                 } else {
-                    egui::Color32::from_rgb(40, 200, 64)
+                    idle_glyph
                 };
-                let zoom_rim = if !show_color {
-                    unfocused_rim
-                } else {
-                    egui::Color32::from_rgb(26, 171, 41)
-                };
-                painter.circle(c_zoom, r, zoom_fill, egui::Stroke::new(0.75_f32, zoom_rim));
-                if cluster_hovered {
-                    let g_col = egui::Color32::from_rgb(0, 77, 0);
-                    if is_maximized {
-                        // Inward opposing triangles (restore)
-                        painter.add(egui::Shape::convex_polygon(
-                            vec![
-                                c_zoom + egui::vec2(0.5, -0.5),
-                                c_zoom + egui::vec2(3.2, -0.5),
-                                c_zoom + egui::vec2(0.5, -3.2),
-                            ],
-                            g_col,
-                            egui::Stroke::NONE,
-                        ));
-                        painter.add(egui::Shape::convex_polygon(
-                            vec![
-                                c_zoom + egui::vec2(-0.5, 0.5),
-                                c_zoom + egui::vec2(-3.2, 0.5),
-                                c_zoom + egui::vec2(-0.5, 3.2),
-                            ],
-                            g_col,
-                            egui::Stroke::NONE,
-                        ));
-                    } else {
-                        // Outward opposing triangles (macOS Zoom / Full-size)
-                        painter.add(egui::Shape::convex_polygon(
-                            vec![
-                                c_zoom + egui::vec2(2.7, -2.7),
-                                c_zoom + egui::vec2(-0.4, -2.7),
-                                c_zoom + egui::vec2(2.7, 0.4),
-                            ],
-                            g_col,
-                            egui::Stroke::NONE,
-                        ));
-                        painter.add(egui::Shape::convex_polygon(
-                            vec![
-                                c_zoom + egui::vec2(-2.7, 2.7),
-                                c_zoom + egui::vec2(0.4, 2.7),
-                                c_zoom + egui::vec2(-2.7, -0.4),
-                            ],
-                            g_col,
-                            egui::Stroke::NONE,
-                        ));
-                    }
-                }
+                let cc = close_rect.center();
+                let d = 4.5_f32;
+                let close_stroke = egui::Stroke::new(1.3_f32, close_col);
+                painter.line_segment(
+                    [cc + egui::vec2(-d, -d), cc + egui::vec2(d, d)],
+                    close_stroke,
+                );
+                painter.line_segment(
+                    [cc + egui::vec2(-d, d), cc + egui::vec2(d, -d)],
+                    close_stroke,
+                );
 
-                if close_resp.clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
                 if min_resp.clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }
-                if zoom_resp.clicked() {
+                if max_resp.clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
                 }
+                if close_resp.clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
 
-                // ── Center: True Geometrically Centered macOS Unified Window Title ──
+                // ── Left: Atelier R1 Hardware Playback LED & Windows Window Title ──
                 let title_ink = if is_focused {
                     text_primary()
                 } else {
                     text_muted()
                 };
-                let subtitle_ink = if is_focused { text_secondary() } else { text_muted() };
+                let subtitle_ink = if is_focused {
+                    text_secondary()
+                } else {
+                    text_muted()
+                };
 
-                let max_sub_chars = ((rect.width() - 360.0) / 7.2).clamp(14.0, 56.0) as usize;
+                let title_avail_w = (caption_left - rect.left() - 120.0).max(80.0);
+                let max_sub_chars = (title_avail_w / 7.0).clamp(14.0, 68.0) as usize;
                 let subtitle = if let Some(ref info) = self.track_info {
                     let raw = if info.artist.is_empty() {
                         info.title.clone()
@@ -2306,79 +2328,22 @@ impl AudioPlayerApp {
                     },
                 );
 
-                let galley = painter.layout_job(job);
-                let title_w = galley.size().x;
-                let text_pos = egui::pos2(
-                    rect.center().x - title_w * 0.5,
-                    cy - galley.size().y * 0.5,
-                );
-                let title_right = text_pos.x + title_w;
-                // Small live playback status LED immediately left of the centered title
                 let led_col = match self.status.state {
                     PlaybackState::Playing => accent_signal(),
                     PlaybackState::Paused => text_muted(),
                     _ => border_strong(),
                 };
-                if text_pos.x > cluster_rect.right() + 18.0 {
-                    painter.circle_filled(egui::pos2(text_pos.x - 10.0, cy), 3.0, led_col);
-                    painter.galley(text_pos, galley, title_ink);
-                }
+                let led_center = egui::pos2(rect.left() + 18.0, cy);
+                painter.circle_filled(led_center, 3.0, led_col);
 
-                // ── Right: Minimal Read-Only Engine Mode Indicator (no redundant rate duplication) ──
-                if rect.width() >= 760.0 {
-                    let (pill_text, pill_col) = if self.track_info.is_some() {
-                        if self.status.is_dop {
-                            ("DoP v1.1".to_string(), status_active())
-                        } else if self.status.rate_clamped {
-                            (
-                                format!(
-                                    "CLAMPED · {}",
-                                    format_rate(self.status.output_sample_rate).to_uppercase()
-                                ),
-                                status_warn(),
-                            )
-                        } else if self.status.signal_path.bit_perfect {
-                            ("BIT-PERFECT".to_string(), status_active())
-                        } else if self.status.upsampled
-                            || self.config.eq.enabled
-                            || self.config.auto_volume.mode != AutoVolumeMode::Off
-                        {
-                            ("DSP ACTIVE".to_string(), status_active())
-                        } else {
-                            (self.status.output_backend_label.to_uppercase(), text_muted())
-                        }
-                    } else {
-                        (
-                            format!("{} · READY", self.status.output_backend_label.to_uppercase()),
-                            text_muted(),
-                        )
-                    };
-
-                    let pill_galley = painter.layout_no_wrap(
-                        pill_text,
-                        egui::FontId::monospace(9.5),
-                        if is_focused { pill_col } else { text_muted() },
-                    );
-                    let pill_size = pill_galley.size() + egui::vec2(14.0, 5.0);
-                    let pill_rect = egui::Rect::from_center_size(
-                        egui::pos2(rect.right() - 14.0 - pill_size.x * 0.5, cy),
-                        pill_size,
-                    );
-                    if pill_rect.left() > title_right + 16.0 {
-                        painter.rect_filled(
-                            pill_rect,
-                            egui::CornerRadius::same(RADIUS_CONTROL),
-                            bg_well(),
-                        );
-                        painter.galley(
-                            egui::pos2(
-                                pill_rect.center().x - pill_galley.size().x * 0.5,
-                                pill_rect.center().y - pill_galley.size().y * 0.5,
-                            ),
-                            pill_galley,
-                            pill_col,
-                        );
-                    }
+                let galley = painter.layout_job(job);
+                let text_pos = egui::pos2(rect.left() + 28.0, cy - galley.size().y * 0.5);
+                if text_pos.x + 24.0 < caption_left {
+                    let clipped = painter.with_clip_rect(egui::Rect::from_min_max(
+                        egui::pos2(rect.left(), rect.top()),
+                        egui::pos2(caption_left - 8.0, rect.bottom()),
+                    ));
+                    clipped.galley(text_pos, galley, title_ink);
                 }
             });
     }
@@ -2461,7 +2426,7 @@ impl AudioPlayerApp {
                 egui::Frame::new()
                     .fill(bg_panel())
                     .inner_margin(egui::Margin::symmetric(18, 9))
-                    .stroke(egui::Stroke::new(1.0_f32, border_subtle())),
+                    .stroke(egui::Stroke::NONE),
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.x = SPACE_SM;
@@ -2922,7 +2887,7 @@ impl AudioPlayerApp {
                 egui::Frame::new()
                     .fill(bg_panel())
                     .inner_margin(egui::Margin::symmetric(14, 12))
-                    .stroke(egui::Stroke::new(1.0_f32, border_subtle())),
+                    .stroke(egui::Stroke::NONE),
             )
             .show(ctx, |ui| {
                 // ── Playlist Management & Track Import Group (P1.1, P1.6, P2.3) ──
@@ -2948,6 +2913,7 @@ impl AudioPlayerApp {
 
                 styled_sub_group(ui)
                     .fill(bg_card())
+                    .corner_radius(egui::CornerRadius::same(RADIUS_PANEL))
                     .inner_margin(egui::Margin::symmetric(10, 9))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -3010,7 +2976,7 @@ impl AudioPlayerApp {
                                             }
                                             if ui
                                                 .button(
-                                                    egui::RichText::new("Delete Playlist")
+                                                    egui::RichText::new("Delete Playlist…")
                                                         .color(status_danger()),
                                                 )
                                                 .clicked()
@@ -3333,18 +3299,11 @@ impl AudioPlayerApp {
                     }
                 }
                 if do_delete {
-                    let deleted_name = active_name.clone();
-                    if self.library.delete_playlist(&active_id) {
-                        if self.playing_playlist_id.as_deref() == Some(active_id.as_str()) {
-                            self.playing_playlist_id = None;
-                            self.current_index = None;
-                        }
-                        self.library.save();
-                        self.show_toast(
-                            format!("DELETED PLAYLIST · {}", deleted_name.to_uppercase()),
-                            false,
-                        );
-                    }
+                    self.pending_delete_playlist = Some(PendingPlaylistDelete {
+                        playlist_id: active_id.clone(),
+                        playlist_name: active_name.clone(),
+                        track_count: active_count,
+                    });
                 }
 
                 ui.add_space(SPACE_SM);
@@ -4094,7 +4053,7 @@ impl AudioPlayerApp {
                 egui::Frame::new()
                     .fill(bg_panel())
                     .inner_margin(egui::Margin::symmetric(16, 12))
-                    .stroke(egui::Stroke::new(1.0_f32, border_subtle())),
+                    .stroke(egui::Stroke::NONE),
             )
             .show(ctx, |ui| {
                 let state_snapshot = self.lyrics_state.lock().unwrap().clone();
@@ -4981,7 +4940,7 @@ impl AudioPlayerApp {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
 
-            let frame_size = art_size + 6.0;
+            let frame_size = art_size + 8.0;
             let (outer_rect, _) = ui.allocate_exact_size(
                 egui::vec2(frame_size, frame_size),
                 egui::Sense::hover(),
@@ -4998,7 +4957,7 @@ impl AudioPlayerApp {
                 );
             }
 
-            // Outer recessed chassis frame (6px panel radius, 1px hairline border)
+            // Concentric recessed chassis frame: outer 10px, 4px inset, inner art 6px (6 + 4 = 10)
             wash_p.rect(
                 outer_rect,
                 egui::CornerRadius::same(RADIUS_PANEL),
@@ -5007,7 +4966,7 @@ impl AudioPlayerApp {
                 egui::StrokeKind::Inside,
             );
 
-            let art_rect = outer_rect.shrink(3.0);
+            let art_rect = outer_rect.shrink(4.0);
             if let Some(ref tex) = self.album_art_texture {
                 egui::Image::new(tex)
                     .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
@@ -5022,14 +4981,16 @@ impl AudioPlayerApp {
                 wash_p.circle_filled(art_rect.center(), art_size * 0.08, accent_signal());
             }
 
-            // Crisp 1px inner hairline bezel around cover artwork (P3)
+            // Neutral 1px inward edge outline directly on cover artwork (10% black light / 10% white dark)
+            let art_outline = if atelier_is_dark() {
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(0, 0, 0, 26)
+            };
             wash_p.rect_stroke(
                 art_rect,
                 egui::CornerRadius::same(RADIUS_CONTROL),
-                egui::Stroke::new(
-                    1.0_f32,
-                    egui::Color32::from_rgba_unmultiplied(242, 239, 233, 30),
-                ),
+                egui::Stroke::new(1.0_f32, art_outline),
                 egui::StrokeKind::Inside,
             );
 
@@ -6812,8 +6773,13 @@ impl AudioPlayerApp {
                                                             .color(text_primary()),
                                                     );
                                                     ui.add_space(SPACE_SM);
+                                                    let ch_idle = self.status.state
+                                                        != PlaybackState::Playing
+                                                        && peak <= 1e-4
+                                                        && rms <= 1e-4
+                                                        && hold <= 1e-4;
                                                     paint_vertical_vu(
-                                                        ui, 24.0, 148.0, peak, rms, hold,
+                                                        ui, 24.0, 148.0, peak, rms, hold, ch_idle,
                                                     );
                                                     ui.add_space(SPACE_SM);
                                                     let db = linear_to_db(peak);
@@ -6951,17 +6917,18 @@ impl AudioPlayerApp {
                             self.show_toast("COPIED EQ TO COMPARE SLOT", false);
                         }
 
-                        // Peace Prevent Clipping (Auto-Preamp)
+                        // Peace Prevent Clipping (Auto-Preamp) — fixed width prevents neighbor shift
                         let noclip_lbl = if self.config.eq.prevent_clipping {
                             "NO-CLIP ON"
                         } else {
                             "NO-CLIP OFF"
                         };
-                        if toggle_chip(
+                        if toggle_chip_fixed(
                             ui,
                             noclip_lbl,
                             self.config.eq.prevent_clipping,
                             status_active(),
+                            96.0,
                         )
                         .on_hover_text(
                             "Peace Prevent Clipping: automatically trims preamp from true biquad magnitude peak",
@@ -7314,11 +7281,12 @@ impl AudioPlayerApp {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             flow_row(ui, CONTROL_H_COMPACT, egui::vec2(8.0, 6.0), |ui| {
-                                if toggle_chip(
+                                if toggle_chip_fixed(
                                     ui,
                                     if self.config.eq.enabled { "EQ ON" } else { "BYPASSED" },
                                     self.config.eq.enabled,
                                     accent_signal(),
+                                    82.0,
                                 )
                                 .clicked()
                                 {
@@ -7363,17 +7331,21 @@ impl AudioPlayerApp {
                                 } else {
                                     format!("R{}%", (self.config.eq.balance * 100.0) as i32)
                                 };
-                                if ui
-                                    .add(
-                                        egui::Label::new(
-                                            egui::RichText::new(bal_txt)
-                                                .size(10.5)
-                                                .monospace()
-                                                .strong()
-                                                .color(text_primary()),
-                                        )
-                                        .sense(egui::Sense::click()),
-                                    )
+                                let (bal_rect, bal_resp) = ui.allocate_exact_size(
+                                    egui::vec2(46.0, CONTROL_H_COMPACT),
+                                    egui::Sense::click(),
+                                );
+                                ui.painter().text(
+                                    bal_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    bal_txt,
+                                    egui::FontId::monospace(10.5),
+                                    text_primary(),
+                                );
+                                if bal_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if bal_resp
                                     .on_hover_text("Click to recenter L/R balance")
                                     .clicked()
                                 {
@@ -8918,6 +8890,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
 
         // Variant D: Floating Minimal Hardware Command Dock over generous Atelier R1 chassis margins
         egui::TopBottomPanel::bottom("transport_deck")
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
                     .fill(bg_chassis())
@@ -9081,17 +9054,19 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                             };
                             let dur = self.status.duration.max(0.0);
 
-                            ui.add_sized(
-                                egui::vec2(42.0, CONTROL_H_STD),
-                                egui::Label::new(
-                                    egui::RichText::new(format_time(pos))
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(text_primary()),
-                                ),
+                            let (pos_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(50.0, CONTROL_H_STD),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().text(
+                                egui::pos2(pos_rect.right(), pos_rect.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                format_time(pos),
+                                egui::FontId::monospace(11.0),
+                                text_primary(),
                             );
 
-                            let right_reserve = if compact { 250.0 } else { 340.0 };
+                            let right_reserve = if compact { 264.0 } else { 356.0 };
                             let rail_w = (ui.available_width() - right_reserve).max(90.0);
                             let (rect, resp) = ui.allocate_exact_size(
                                 egui::vec2(rail_w, 26.0),
@@ -9167,14 +9142,16 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                 }
                             }
 
-                            ui.add_sized(
-                                egui::vec2(42.0, CONTROL_H_STD),
-                                egui::Label::new(
-                                    egui::RichText::new(format_time(dur))
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(text_secondary()),
-                                ),
+                            let (dur_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(50.0, CONTROL_H_STD),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().text(
+                                egui::pos2(dur_rect.left(), dur_rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                format_time(dur),
+                                egui::FontId::monospace(11.0),
+                                text_secondary(),
                             );
 
                             ui.add_space(6.0);
@@ -9281,17 +9258,19 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                 let db = 20.0 * self.config.volume.log10();
                                 format!("{:+.1} dB", db)
                             };
-                            ui.add_sized(
-                                egui::vec2(54.0, CONTROL_H_STD),
-                                egui::Label::new(
-                                    egui::RichText::new(vol_text)
-                                        .size(10.5)
-                                        .monospace()
-                                        .color(text_primary()),
-                                ),
+                            let (vol_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(60.0, CONTROL_H_STD),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().text(
+                                egui::pos2(vol_rect.right(), vol_rect.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                vol_text,
+                                egui::FontId::monospace(10.5),
+                                text_primary(),
                             );
 
-                            // Compact DSP ON / BIT-PERFECT Pill (click opens Upsampler tab)
+                            // Unified DSP / Engine Status Pill (click opens Upsampler tab)
                             let dsp_active = self.config.upsample_mode != UpsampleMode::Bypass
                                 || self.config.eq.enabled
                                 || self.config.auto_volume.mode != AutoVolumeMode::Off
@@ -9301,6 +9280,8 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                     .is_empty();
                             let dsp_lbl = if self.status.is_dop {
                                 "DoP 1.1"
+                            } else if self.status.rate_clamped {
+                                "CLAMPED"
                             } else if self.status.is_exclusive && dsp_active {
                                 "EXCL · DSP"
                             } else if self.status.is_exclusive {
@@ -9328,7 +9309,9 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                             ui.painter().circle_filled(
                                                 dr.center(),
                                                 3.2,
-                                                if self.status.is_exclusive {
+                                                if self.status.rate_clamped {
+                                                    status_warn()
+                                                } else if self.status.is_exclusive {
                                                     accent_signal()
                                                 } else if dsp_active || self.status.is_dop {
                                                     status_active()
@@ -9370,10 +9353,10 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
         let grid_col = border_subtle();
         let axis_col = text_muted();
 
-        p.rect_filled(rect, egui::CornerRadius::same(RADIUS_PANEL), bg_well());
+        p.rect_filled(rect, egui::CornerRadius::same(RADIUS_CONTROL), bg_well());
         p.rect_stroke(
             rect,
-            egui::CornerRadius::same(RADIUS_PANEL),
+            egui::CornerRadius::same(RADIUS_CONTROL),
             egui::Stroke::new(1.0_f32, border_subtle()),
             egui::StrokeKind::Inside,
         );
@@ -9527,6 +9510,44 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
             );
         }
 
+        let spectrum_standby = self.status.state != PlaybackState::Playing
+            && self.spectrum.bands.iter().all(|&v| v <= 0.005)
+            && self.spectrum.peaks.iter().all(|&v| v <= 0.02);
+
+        if spectrum_standby {
+            let cap_galley = p.layout_no_wrap(
+                "STANDBY · PRESS PLAY FOR LIVE FFT".to_string(),
+                egui::FontId::monospace(10.0),
+                text_muted(),
+            );
+            let pill_size = cap_galley.size() + egui::vec2(26.0, 10.0);
+            let pill_rect = egui::Rect::from_center_size(plot.center(), pill_size);
+            p.rect_filled(
+                pill_rect,
+                egui::CornerRadius::same(4),
+                bg_card(),
+            );
+            p.rect_stroke(
+                pill_rect,
+                egui::CornerRadius::same(4),
+                egui::Stroke::new(1.0_f32, border_subtle()),
+                egui::StrokeKind::Inside,
+            );
+            p.circle_filled(
+                egui::pos2(pill_rect.left() + 10.0, pill_rect.center().y),
+                2.5,
+                text_muted(),
+            );
+            p.galley(
+                egui::pos2(
+                    pill_rect.left() + 18.0,
+                    pill_rect.center().y - cap_galley.size().y * 0.5,
+                ),
+                cap_galley,
+                text_muted(),
+            );
+        }
+
         if let Some(band) = hovered_band {
             let hz = self.spectrum.band_center_hz(band);
             let hz_str = if hz >= 1000.0 {
@@ -9553,6 +9574,13 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
         ch_count: usize,
         labels: &[String],
     ) {
+        let meters_idle = self.status.state != PlaybackState::Playing
+            && (0..ch_count).all(|ch| {
+                self.smooth_peaks[ch] <= 1e-4
+                    && self.smooth_rms[ch] <= 1e-4
+                    && self.peak_hold[ch] <= 1e-4
+            });
+
         ui.spacing_mut().item_spacing.y = 5.0;
         for ch in 0..ch_count {
             let lbl = labels
@@ -9586,6 +9614,17 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                     egui::Stroke::new(1.0_f32, border_subtle()),
                     egui::StrokeKind::Inside,
                 );
+                // Calibrated dB reference scale ticks (-48, -36, -24, -12, -6 dBFS)
+                for &tick_db in &[-48.0_f32, -36.0, -24.0, -12.0, -6.0] {
+                    let tx = rect.left() + 1.0 + (rect.width() - 2.0) * db_to_meter_norm(tick_db);
+                    p.line_segment(
+                        [
+                            egui::pos2(tx, rect.top() + 1.0),
+                            egui::pos2(tx, rect.bottom() - 1.0),
+                        ],
+                        egui::Stroke::new(1.0_f32, border_subtle()),
+                    );
+                }
 
                 let peak_norm = db_to_meter_norm(linear_to_db(peak));
                 let rms_norm = db_to_meter_norm(linear_to_db(rms));
@@ -9652,6 +9691,177 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                     ),
                 );
             });
+        }
+
+        if meters_idle {
+            ui.add_space(2.0);
+            let w = ui.available_width();
+            let (cap_rect, _) = ui.allocate_exact_size(egui::vec2(w, 16.0), egui::Sense::hover());
+            let cp = ui.painter_at(cap_rect);
+            cp.text(
+                cap_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "IDLE · -∞ dBFS · STANDBY",
+                egui::FontId::monospace(9.5),
+                text_muted(),
+            );
+        }
+    }
+
+    fn render_delete_playlist_modal(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_delete_playlist.clone() else {
+            return;
+        };
+
+        let screen = ctx.screen_rect();
+        let modal_w = (screen.width() - 48.0).clamp(340.0, 440.0);
+
+        let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut confirm = false;
+
+        // Matte backdrop scrim — clicking outside cancels deletion
+        egui::Area::new(egui::Id::new("delete_playlist_modal_scrim"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    egui::CornerRadius::ZERO,
+                    egui::Color32::from_rgba_unmultiplied(6, 6, 8, 192),
+                );
+                if resp.clicked() {
+                    cancel = true;
+                }
+            });
+
+        egui::Window::new("delete_playlist_modal")
+            .order(egui::Order::Foreground)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .min_width(modal_w)
+            .max_width(modal_w)
+            .frame(
+                egui::Frame::new()
+                    .fill(bg_card())
+                    .stroke(egui::Stroke::new(1.0_f32, border_strong()))
+                    .corner_radius(egui::CornerRadius::same(RADIUS_PANEL))
+                    .inner_margin(egui::Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                // Header
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = SPACE_SM;
+                    let (led, _) =
+                        ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(led, egui::CornerRadius::same(2), status_danger());
+                    ui.label(
+                        egui::RichText::new("DELETE PLAYLIST")
+                            .size(13.0)
+                            .strong()
+                            .color(text_primary()),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ghost_button(ui, "✕", None)
+                            .on_hover_text("Cancel (Esc)")
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                });
+
+                ui.add_space(SPACE_SM);
+                h_hairline(ui, border_subtle());
+                ui.add_space(SPACE_MD);
+
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!(
+                            "Permanently delete \"{}\"?",
+                            pending.playlist_name
+                        ))
+                        .size(13.0)
+                        .strong()
+                        .color(text_primary()),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(SPACE_SM);
+
+                let detail = if pending.track_count > 0 {
+                    format!(
+                        "This removes the playlist and its {} track entr{} from Sonora. Your local audio files on disk will not be deleted. This action cannot be undone.",
+                        pending.track_count,
+                        if pending.track_count == 1 { "y" } else { "ies" }
+                    )
+                } else {
+                    "This permanently removes the empty playlist from Sonora. This action cannot be undone."
+                        .to_string()
+                };
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(detail)
+                            .size(11.5)
+                            .color(text_secondary()),
+                    )
+                    .wrap(),
+                );
+
+                ui.add_space(SPACE_LG);
+                h_hairline(ui, border_subtle());
+                ui.add_space(SPACE_MD);
+
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = SPACE_SM;
+                        let del_resp = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new("DELETE PLAYLIST")
+                                    .size(10.5)
+                                    .monospace()
+                                    .strong()
+                                    .color(on_status_danger()),
+                            )
+                            .min_size(egui::vec2(0.0, CONTROL_H_COMPACT))
+                            .fill(status_danger())
+                            .stroke(egui::Stroke::new(1.0_f32, status_danger()))
+                            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL)),
+                        );
+                        if del_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if del_resp.clicked() {
+                            confirm = true;
+                        }
+                        if ghost_button(ui, "CANCEL", None).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+
+        if confirm {
+            self.pending_delete_playlist = None;
+            if self.library.delete_playlist(&pending.playlist_id) {
+                if self.playing_playlist_id.as_deref() == Some(pending.playlist_id.as_str()) {
+                    self.playing_playlist_id = None;
+                    self.current_index = None;
+                }
+                self.library.save();
+                self.show_toast(
+                    format!(
+                        "DELETED PLAYLIST · {}",
+                        pending.playlist_name.to_uppercase()
+                    ),
+                    false,
+                );
+            }
+        } else if cancel {
+            self.pending_delete_playlist = None;
         }
     }
 
@@ -10264,8 +10474,9 @@ fn apply_swiss_theme(ctx: &egui::Context) {
     visuals.widgets.active.corner_radius = egui::CornerRadius::same(RADIUS_CONTROL);
     visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, text_primary());
 
-    visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(228, 82, 36, 48);
-    visuals.selection.stroke = egui::Stroke::new(1.5_f32, accent_signal());
+    let sig = accent_signal();
+    visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(sig.r(), sig.g(), sig.b(), 48);
+    visuals.selection.stroke = egui::Stroke::new(1.5_f32, sig);
     visuals.override_text_color = Some(text_primary());
     ctx.set_visuals(visuals);
 
@@ -10354,10 +10565,11 @@ fn paint_ui_icon(painter: &egui::Painter, rect: egui::Rect, icon: UiIcon, color:
 
     match icon {
         UiIcon::Play => {
+            // Optically centered right-pointing play triangle: geometric centroid sits dead-on `c.x`
             let pts = vec![
-                egui::pos2(c.x - s * 0.52, c.y - s * 0.85),
-                egui::pos2(c.x + s * 0.88, c.y),
-                egui::pos2(c.x - s * 0.52, c.y + s * 0.85),
+                egui::pos2(c.x - s * 0.46, c.y - s * 0.85),
+                egui::pos2(c.x + s * 0.92, c.y),
+                egui::pos2(c.x - s * 0.46, c.y + s * 0.85),
             ];
             painter.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
         }
@@ -10654,9 +10866,14 @@ fn primary_play_button(ui: &mut egui::Ui, playing: bool, tooltip: &str) -> egui:
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
 
     let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
     let focused = resp.has_focus();
-    let fill = if resp.is_pointer_button_down_on() {
-        accent_signal().linear_multiply(0.88)
+    let fill = if pressed {
+        if atelier_is_dark() {
+            accent_signal().linear_multiply(0.84)
+        } else {
+            accent_signal_hover().linear_multiply(0.88)
+        }
     } else if hovered {
         accent_signal_hover()
     } else {
@@ -10664,17 +10881,24 @@ fn primary_play_button(ui: &mut egui::Ui, playing: bool, tooltip: &str) -> egui:
     };
 
     let p = ui.painter();
-    p.circle_filled(rect.center(), 18.0, fill);
+    let radius = if pressed { 17.4 } else { 18.0 };
+    p.circle_filled(rect.center(), radius, fill);
     if focused {
         p.circle_stroke(rect.center(), 18.5, egui::Stroke::new(1.5_f32, text_primary()));
     }
 
-    let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(13.0, 13.0));
+    // Optically align Play triangle ~1.8px toward its apex inside the fixed circular hit area
+    let icon_center = if playing {
+        rect.center()
+    } else {
+        rect.center() + egui::vec2(0.5, 0.0)
+    };
+    let icon_rect = egui::Rect::from_center_size(icon_center, egui::vec2(14.0, 14.0));
     paint_ui_icon(
         p,
         icon_rect,
         if playing { UiIcon::Pause } else { UiIcon::Play },
-        egui::Color32::WHITE,
+        on_accent_signal(),
     );
 
     if hovered {
@@ -10983,12 +11207,12 @@ fn styled_group(ui: &egui::Ui) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(16, 12))
 }
 
-/// Nested recessed control/instrument well: BG_WELL, 1px hairline border, 6px panel radius.
+/// Nested recessed control/instrument well: BG_WELL, 1px hairline border, concentric 6px inner radius.
 fn styled_sub_group(ui: &egui::Ui) -> egui::Frame {
     egui::Frame::group(ui.style())
         .fill(bg_well())
         .stroke(egui::Stroke::new(1.0_f32, border_subtle()))
-        .corner_radius(egui::CornerRadius::same(RADIUS_PANEL))
+        .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
         .inner_margin(egui::Margin::symmetric(12, 10))
 }
 
@@ -11271,6 +11495,18 @@ fn toggle_chip(
     selected: bool,
     accent: egui::Color32,
 ) -> egui::Response {
+    toggle_chip_fixed(ui, text, selected, accent, 0.0)
+}
+
+/// Option chip with a guaranteed minimum width so toggling state labels (e.g. `NO-CLIP ON` / `NO-CLIP OFF`,
+/// `EQ ON` / `BYPASSED`) never shifts neighboring controls horizontally.
+fn toggle_chip_fixed(
+    ui: &mut egui::Ui,
+    text: &str,
+    selected: bool,
+    accent: egui::Color32,
+    min_width: f32,
+) -> egui::Response {
     let (fg, fill, border) = if selected {
         (text_primary(), blend_tint(bg_control_hover(), accent, 0.12), accent)
     } else {
@@ -11282,7 +11518,8 @@ fn toggle_chip(
     }
     let resp = ui.add(
         egui::Button::new(rt)
-            .min_size(egui::vec2(0.0, CONTROL_H_COMPACT))
+            .wrap_mode(egui::TextWrapMode::Extend)
+            .min_size(egui::vec2(min_width, CONTROL_H_COMPACT))
             .fill(fill)
             .stroke(egui::Stroke::new(1.0_f32, border))
             .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL)),
@@ -11341,6 +11578,7 @@ fn paint_vertical_vu(
     peak: f32,
     rms: f32,
     hold: f32,
+    idle: bool,
 ) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let p = ui.painter_at(rect);
@@ -11356,6 +11594,18 @@ fn paint_vertical_vu(
     let rms_n = db_to_meter_norm(linear_to_db(rms));
     let hold_n = db_to_meter_norm(linear_to_db(hold));
     let inner_h = (rect.height() - 2.0).max(1.0);
+
+    // Calibrated horizontal dB ticks (-48, -36, -24, -12, -6 dBFS)
+    for &tick_db in &[-48.0_f32, -36.0, -24.0, -12.0, -6.0] {
+        let ty = rect.bottom() - 1.0 - inner_h * db_to_meter_norm(tick_db);
+        p.line_segment(
+            [
+                egui::pos2(rect.left() + 2.0, ty),
+                egui::pos2(rect.right() - 2.0, ty),
+            ],
+            egui::Stroke::new(1.0_f32, border_subtle()),
+        );
+    }
 
     if peak_n > 0.005 {
         let col = if peak_n > 0.92 {
@@ -11396,6 +11646,16 @@ fn paint_vertical_vu(
                 egui::pos2(rect.right() - 2.0, y),
             ],
             egui::Stroke::new(2.0_f32, text_primary()),
+        );
+    }
+
+    if idle && peak_n <= 0.005 && rms_n <= 0.005 && hold_n <= 0.01 {
+        p.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "IDLE",
+            egui::FontId::monospace(7.5),
+            text_muted(),
         );
     }
 }

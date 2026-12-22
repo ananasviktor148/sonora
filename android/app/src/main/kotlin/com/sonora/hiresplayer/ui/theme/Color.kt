@@ -1,48 +1,111 @@
 package com.sonora.hiresplayer.ui.theme
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-// Atelier R1 Live Light (Alabaster) & Dark (Anodized Black) Palette — synced with OS theme
-var atelierDarkMode by mutableStateOf(true)
+@Immutable
+data class SonoraColors(
+  val ground: Color,
+  val surface: Color,
+  val surfaceAlt: Color,
+  val well: Color,
+  val rule: Color,
+  val ruleStrong: Color,
+  val ink: Color,
+  val inkDim: Color,
+  val inkMute: Color,
+  val signal: Color,
+  val onSignal: Color,
+  val brass: Color,
+  val mint: Color,
+  val alert: Color,
+  val isDark: Boolean,
+)
+
+// Atelier R1 Live Light (Alabaster) — WCAG AA >= 4.5:1 across Ground/Surface/SurfaceAlt/Well
+val LightSonoraColors = SonoraColors(
+  ground = Color(0xFFECEAE4),
+  surface = Color(0xFFF6F4EF),
+  surfaceAlt = Color(0xFFE3E0D8),
+  well = Color(0xFFF4F1EB),
+  rule = Color(0xFFD4D0C7),
+  ruleStrong = Color(0xFFB8B3A8),
+  ink = Color(0xFF1A1A18),
+  inkDim = Color(0xFF4F4D47),
+  inkMute = Color(0xFF5F5C54),
+  signal = Color(0xFFB3380E),
+  onSignal = Color(0xFFFFFFFF),
+  brass = Color(0xFF875800),
+  mint = Color(0xFF1B6E40),
+  alert = Color(0xFFB82426),
+  isDark = false,
+)
+
+// Atelier R1 Live Dark (Anodized Black) — WCAG AA >= 4.89:1 across Ground/Surface/SurfaceAlt/Well
+val DarkSonoraColors = SonoraColors(
+  ground = Color(0xFF151513),
+  surface = Color(0xFF1E1E1B),
+  surfaceAlt = Color(0xFF262622),
+  well = Color(0xFF191916),
+  rule = Color(0xFF2E2D28),
+  ruleStrong = Color(0xFF48463F),
+  ink = Color(0xFFF1EEE7),
+  inkDim = Color(0xFFB8B4AA),
+  inkMute = Color(0xFF969288),
+  signal = Color(0xFFF06A3E),
+  onSignal = Color(0xFF151513),
+  brass = Color(0xFFE8AA4F),
+  mint = Color(0xFF5EC269),
+  alert = Color(0xFFF46B68),
+  isDark = true,
+)
+
+val LocalSonoraColors = staticCompositionLocalOf { DarkSonoraColors }
 
 val Ground: Color
-  get() = if (atelierDarkMode) Color(0xFF151513) else Color(0xFFECEAE4)
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.ground
 
 val Surface: Color
-  get() = if (atelierDarkMode) Color(0xFF1E1E1B) else Color(0xFFF6F4EF)
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.surface
 
 val SurfaceAlt: Color
-  get() = if (atelierDarkMode) Color(0xFF262622) else Color(0xFFE3E0D8)
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.surfaceAlt
 
 val Well: Color
-  get() = if (atelierDarkMode) Color(0xFF191916) else Color(0xFFF4F1EB)
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.well
 
 val Rule: Color
-  get() = if (atelierDarkMode) Color(0xFF2C2B27) else Color(0xFFD4D0C7)
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.rule
 
 val RuleStrong: Color
-  get() = if (atelierDarkMode) Color(0xFF42403A) else Color(0xFFC4BFB5)
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.ruleStrong
 
 val Ink: Color
-  get() = if (atelierDarkMode) Color(0xFFF1EEE7) else Color(0xFF1A1A18)
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.ink
 
 val InkDim: Color
-  get() = if (atelierDarkMode) Color(0xFFABA79D) else Color(0xFF5A5852)
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.inkDim
 
 val InkMute: Color
-  get() = if (atelierDarkMode) Color(0xFF7A776E) else Color(0xFF8A877E)
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.inkMute
 
 val Signal: Color
-  get() = if (atelierDarkMode) Color(0xFFEA5B2D) else Color(0xFFE45224)
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.signal
+
+val OnSignal: Color
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.onSignal
 
 val Brass: Color
-  get() = if (atelierDarkMode) Color(0xFFE8A54B) else Color(0xFFC48418)
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.brass
 
 val Mint: Color
-  get() = if (atelierDarkMode) Color(0xFF4CAF50) else Color(0xFF2E8B57)
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.mint
 
 val Alert: Color
-  get() = if (atelierDarkMode) Color(0xFFEF5350) else Color(0xFFD63638)
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.alert
+
+val isAtelierDark: Boolean
+  @Composable @ReadOnlyComposable get() = LocalSonoraColors.current.isDark

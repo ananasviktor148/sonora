@@ -19,14 +19,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const CURRENT_RELEASE_TITLE: &str = "Sonora v1.2.2 — Android Atelier R1, Folder Import & Auto-Update";
-pub const CURRENT_RELEASE_NOTES: &str = r###"## Android Highlights
-- **Select Folder on Playlist Creation**: Pick any music folder directly inside `+ NEW` playlist (or `+ FOLDER`) with automatic playlist naming, zero-copy direct storage playback, and automatic `.m3u8` track ordering.
-- **Built-In Android Auto-Updater & Patch Notes**: Checks GitHub Releases automatically, downloads signed ARM64 APKs with live progress, launches Android's package installer in one tap, and opens What's New patch notes after updating.
-- **Atelier R1 Android Redesign**: Ink Curve 2048-pt FFT analyzer, 3-row IN/DSP/OUT studio patchbay, circular vermilion Variant D transport dial, dynamic Light/Dark system bars, Quick Audio Profiles, 64-bit Multi-Channel Upmixer (4.0 / 5.1 / 7.1), Peace EQ controls, and Play Next queue.
+pub const CURRENT_RELEASE_TITLE: &str = "Sonora v1.2.3 — Atelier R1 × Material 3 Overhaul, WCAG AA Contrast & Tactile Craft";
+pub const CURRENT_RELEASE_NOTES: &str = r###"## Windows Desktop Highlights
+- **Windows-Honest Title Bar & Chrome**: Replaced decorative macOS traffic-light dots with a native-feeling Atelier R1 Windows title bar (left status LED + right vector Minimize / Maximize / Close controls) and deduplicated the DSP status indicator.
+- **WCAG AA Contrast Parity**: Tuned Light (Warm Alabaster) and Dark (Anodized Black) tokens to match Android 1:1 with zero WCAG AA contrast failures across all surfaces (Light ≥4.56:1, Dark ≥4.89:1).
+- **Library Guardrails & Tactile Polish**: Added a confirmation modal before permanently deleting playlists (preserving 8-second Undo for Clear All Tracks), added standby captions to paused FFT spectrum and channel meter wells, fixed `"Custom Rate…"` chip truncation, optically centered the Play dial triangle with tactile press feel, added a neutral 1 px inward artwork edge frame, and locked fixed widths on live timers, volume, `NO-CLIP`, `EQ`, and `BAL` controls to eliminate layout jitter.
 
-## Desktop & Shared Engine
-- Includes all v1.2.1 Desktop fixes (reliable hover `NEXT` button and full-height What's New Patch Notes modal) and the frame-aligned 64-bit Multi-Channel Upmixer engine.
+## Android Highlights
+- **Atelier R1 Themed Through Material 3**: Consolidated navigation into 5 adaptive destinations (`Playing`, `Lists`, `Lyrics`, `DSP` with embedded `Plugins`, and `Mix/EQ`) using Material 3 `NavigationBar` on phones and `NavigationRail` on tablets/foldables.
+- **Single-Viewport Now Playing & Redesigned Mix/EQ Studio**: Tappable `IN / DSP / OUT` patchbay, segmented `SPECTRUM | METERS | SIGNAL` deck, two-deck Mix/EQ with live RBJ biquad curve and persistent **A / B / A→B** compare slots.
+- **Playlists, Queue, Lyrics & Accessibility**: Material 3 Snackbar **UNDO**, expandable Up Next sheet, dedicated Reorder mode, `BackHandler` navigation, contextual `?` Help sheets, ≥48 dp touch targets, and 22 crisp vector icons.
 "###;
 pub const GITHUB_REPO: &str = "ananasviktor148/sonora";
 pub const GITHUB_RELEASES_API: &str =

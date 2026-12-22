@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 
 @Composable
 fun SonoraTheme(
@@ -17,49 +18,73 @@ fun SonoraTheme(
     "Dark" -> true
     else -> sysDark
   }
-  atelierDarkMode = isDark
+  val palette = if (isDark) DarkSonoraColors else LightSonoraColors
 
   val colorScheme = if (isDark) {
     darkColorScheme(
-      primary = Signal,
-      onPrimary = Ground,
-      secondary = Brass,
-      onSecondary = Ground,
-      tertiary = Mint,
-      background = Ground,
-      onBackground = Ink,
-      surface = Surface,
-      onSurface = Ink,
-      surfaceVariant = SurfaceAlt,
-      onSurfaceVariant = InkDim,
-      outline = Rule,
-      outlineVariant = RuleStrong,
-      error = Alert,
-      onError = Ink,
+      primary = palette.signal,
+      onPrimary = palette.onSignal,
+      primaryContainer = palette.surfaceAlt,
+      onPrimaryContainer = palette.ink,
+      secondary = palette.brass,
+      onSecondary = palette.onSignal,
+      secondaryContainer = palette.surfaceAlt,
+      onSecondaryContainer = palette.ink,
+      tertiary = palette.mint,
+      onTertiary = palette.onSignal,
+      background = palette.ground,
+      onBackground = palette.ink,
+      surface = palette.surface,
+      onSurface = palette.ink,
+      surfaceVariant = palette.surfaceAlt,
+      onSurfaceVariant = palette.inkDim,
+      surfaceContainer = palette.surface,
+      surfaceContainerHigh = palette.surfaceAlt,
+      surfaceContainerLowest = palette.well,
+      outline = palette.rule,
+      outlineVariant = palette.ruleStrong,
+      error = palette.alert,
+      onError = palette.onSignal,
+      inverseSurface = palette.ink,
+      inverseOnSurface = palette.ground,
+      inversePrimary = palette.signal,
     )
   } else {
     lightColorScheme(
-      primary = Signal,
-      onPrimary = Surface,
-      secondary = Brass,
-      onSecondary = Surface,
-      tertiary = Mint,
-      background = Ground,
-      onBackground = Ink,
-      surface = Surface,
-      onSurface = Ink,
-      surfaceVariant = SurfaceAlt,
-      onSurfaceVariant = InkDim,
-      outline = Rule,
-      outlineVariant = RuleStrong,
-      error = Alert,
-      onError = Surface,
+      primary = palette.signal,
+      onPrimary = palette.onSignal,
+      primaryContainer = palette.surfaceAlt,
+      onPrimaryContainer = palette.ink,
+      secondary = palette.brass,
+      onSecondary = palette.onSignal,
+      secondaryContainer = palette.surfaceAlt,
+      onSecondaryContainer = palette.ink,
+      tertiary = palette.mint,
+      onTertiary = palette.onSignal,
+      background = palette.ground,
+      onBackground = palette.ink,
+      surface = palette.surface,
+      onSurface = palette.ink,
+      surfaceVariant = palette.surfaceAlt,
+      onSurfaceVariant = palette.inkDim,
+      surfaceContainer = palette.surface,
+      surfaceContainerHigh = palette.surfaceAlt,
+      surfaceContainerLowest = palette.well,
+      outline = palette.rule,
+      outlineVariant = palette.ruleStrong,
+      error = palette.alert,
+      onError = palette.onSignal,
+      inverseSurface = palette.ink,
+      inverseOnSurface = palette.ground,
+      inversePrimary = palette.signal,
     )
   }
 
-  MaterialTheme(
-    colorScheme = colorScheme,
-    typography = SonoraTypography,
-    content = content,
-  )
+  CompositionLocalProvider(LocalSonoraColors provides palette) {
+    MaterialTheme(
+      colorScheme = colorScheme,
+      typography = SonoraTypography,
+      content = content,
+    )
+  }
 }

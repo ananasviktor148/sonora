@@ -9,13 +9,15 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -40,6 +42,15 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   private val _toastMessage = MutableStateFlow<String?>(null)
   val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
+  private val _snackbarEvent = MutableStateFlow<SnackbarEventUi?>(null)
+  val snackbarEvent: StateFlow<SnackbarEventUi?> = _snackbarEvent.asStateFlow()
+
+  private val _importProgress = MutableStateFlow<ImportProgressUi?>(null)
+  val importProgress: StateFlow<ImportProgressUi?> = _importProgress.asStateFlow()
+
+  private val _dismissedError = MutableStateFlow<String?>(null)
+  val dismissedError: StateFlow<String?> = _dismissedError.asStateFlow()
+
   private val _fetchingLyrics = MutableStateFlow(false)
   val fetchingLyrics: StateFlow<Boolean> = _fetchingLyrics.asStateFlow()
 
@@ -58,6 +69,8 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   val installedVersion: String = SonoraUpdater.installedVersion(appContext)
 
   private var lastCoverRevision: Long = -1L
+  private var importJob: Job? = null
+  @Volatile private var lastUndoEmitAtMs: Long = 0L
 
   init {
     SonoraNative.nativeInit(appContext.filesDir.absolutePath)
@@ -96,11 +109,34 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun showToast(msg: String) {
-    _toastMessage.value = msg
-    viewModelScope.launch {
-      delay(3200L)
-      if (_toastMessage.value == msg) _toastMessage.value = null
+    showSnackbar(message = msg)
+  }
+
+  fun showSnackbar(
+    message: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+  ) {
+    if (actionLabel != null) {
+      lastUndoEmitAtMs = System.currentTimeMillis()
     }
+    _toastMessage.value = message
+    _snackbarEvent.value = SnackbarEventUi(
+      message = message,
+      actionLabel = actionLabel,
+      onAction = onAction,
+    )
+  }
+
+  fun dismissSnackbar(eventId: Long) {
+    if (_snackbarEvent.value?.id == eventId) {
+      _snackbarEvent.value = null
+      _toastMessage.value = null
+    }
+  }
+
+  fun dismissError(errorMessage: String) {
+    _dismissedError.value = errorMessage
   }
 
   fun refreshNow() {
@@ -111,13 +147,25 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   private fun refreshPluginsInternal() {
-    _plugins.value = SonoraPluginsJsonParser.parse(SonoraNative.nativeGetPluginsJson())
+    // Preserve last known good plugin snapshot if JNI returns empty/malformed JSON
+    val parsed = SonoraPluginsJsonParser.parseOrNull(SonoraNative.nativeGetPluginsJson()) ?: return
+    _plugins.value = parsed
   }
 
   private fun refreshSnapshotInternal() {
-    val snap = SonoraJsonParser.parseSnapshot(SonoraNative.nativeGetStateJson())
+    // Preserve last known good state if JNI returns empty/malformed JSON
+    val snap = SonoraJsonParser.parseSnapshotOrNull(SonoraNative.nativeGetStateJson()) ?: return
+    val prevErr = _state.value.errorMessage
     _state.value = snap
-    snap.toast?.let { showToast(it) }
+    if (snap.errorMessage != null && snap.errorMessage != prevErr && snap.errorMessage != _dismissedError.value) {
+      _dismissedError.value = null
+    }
+    snap.toast?.let { msg ->
+      // Keep recent Undo snackbars visible instead of letting generic native toasts clobber them
+      if (System.currentTimeMillis() - lastUndoEmitAtMs > 1800L) {
+        showSnackbar(msg)
+      }
+    }
     if (snap.coverRevision != lastCoverRevision) {
       lastCoverRevision = snap.coverRevision
       val raw = SonoraNative.nativeGetCoverArtBytes()
@@ -154,8 +202,38 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     runEngineAction(refreshService = true) { SonoraNative.nativePlayUpNextAt(pos) }
   fun removeUpNext(pos: Int) =
     runEngineAction { SonoraNative.nativeRemoveUpNext(pos) }
-  fun clearUpNext() =
-    runEngineAction { SonoraNative.nativeClearUpNext() }
+
+  fun clearUpNext() {
+    val snapshot = _state.value
+    val cleared = snapshot.upNext
+    if (cleared.isEmpty()) return
+
+    // Record (playlistId, index) references so UNDO can restore the exact queue order
+    val refs = cleared.mapNotNull { entry ->
+      snapshot.playlists.firstNotNullOfOrNull { pl ->
+        val idx = pl.tracks.indexOfFirst { it.path == entry.path }
+        if (idx >= 0) pl.id to idx else null
+      }
+    }
+
+    runEngineAction {
+      SonoraNative.nativeClearUpNext()
+    }
+    showSnackbar(
+      message = "Cleared ${cleared.size} queued ${if (cleared.size == 1) "track" else "tracks"}",
+      actionLabel = if (refs.isNotEmpty()) "UNDO" else null,
+      onAction = if (refs.isNotEmpty()) {
+        {
+          runEngineAction {
+            refs.forEach { (pid, idx) ->
+              SonoraNative.nativeQueueAddUpNext(pid, idx)
+            }
+          }
+          showSnackbar("Restored Up Next queue")
+        }
+      } else null,
+    )
+  }
 
   fun setVolume(vol: Float) = runEngineAction { SonoraNative.nativeSetVolume(vol) }
   fun toggleMute() = runEngineAction { SonoraNative.nativeSetMuted(!_state.value.muted) }
@@ -166,7 +244,9 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
 
   fun updateConfig(transform: (ConfigUi) -> ConfigUi) {
     val updated = transform(_state.value.config)
-    runEngineAction(refreshService = true) {
+    // Optimistically reflect config locally and avoid service notification broadcasts on slider drags
+    _state.value = _state.value.copy(config = updated)
+    runEngineAction(refreshService = false) {
       SonoraNative.nativeUpdateConfigJson(updated.toRustJson())
     }
   }
@@ -201,127 +281,282 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   fun deletePlaylist(id: String) = runEngineAction { SonoraNative.nativeDeletePlaylist(id) }
   fun addTrackToPlaylist(targetId: String, sourceIndex: Int) =
     runEngineAction { SonoraNative.nativeAddTrackToPlaylist(targetId, sourceIndex) }
-  fun removeTrack(index: Int) = runEngineAction { SonoraNative.nativeRemoveTrack(index) }
+
+  fun removeTrack(index: Int) {
+    val active = _state.value.activePlaylist
+    val targetId = active?.id
+    val removed = active?.tracks?.getOrNull(index)
+    val removedPath = removed?.path?.takeIf { it.isNotBlank() }
+
+    runEngineAction { SonoraNative.nativeRemoveTrack(index) }
+
+    if (removed != null && targetId != null) {
+      val label = removed.title.ifBlank { "track" }
+      when {
+        !removed.isDemo && removedPath != null && File(removedPath).exists() -> {
+          showSnackbar(
+            message = "Removed \"$label\"",
+            actionLabel = "UNDO",
+            onAction = {
+              runEngineAction(refreshService = true) {
+                if (_state.value.activePlaylistId != targetId) {
+                  SonoraNative.nativeSwitchPlaylist(targetId)
+                }
+                val arr = JSONArray().apply { put(removedPath) }
+                val added = SonoraNative.nativeImportPathsJson(arr.toString())
+                refreshSnapshotInternal()
+                if (added > 0) {
+                  val restoredList = _state.value.playlists.firstOrNull { it.id == targetId }?.tracks
+                  if (restoredList != null && restoredList.size > 1) {
+                    val fromIdx = restoredList.lastIndex
+                    val toIdx = index.coerceIn(0, fromIdx)
+                    if (fromIdx != toIdx) {
+                      SonoraNative.nativeMoveTrack(fromIdx, toIdx)
+                    }
+                  }
+                  showSnackbar("Restored \"$label\"")
+                }
+              }
+            },
+          )
+        }
+        removed.isDemo && targetId == "pl-studio-reference" -> {
+          showSnackbar(
+            message = "Removed \"$label\"",
+            actionLabel = "UNDO",
+            onAction = {
+              restoreStudioReferences()
+              showSnackbar("Restored studio references")
+            },
+          )
+        }
+        else -> {
+          showSnackbar(message = "Removed \"$label\"")
+        }
+      }
+    }
+  }
+
   fun moveTrack(from: Int, to: Int) = runEngineAction { SonoraNative.nativeMoveTrack(from, to) }
-  fun clearActivePlaylist() = runEngineAction(refreshService = true) { SonoraNative.nativeClearActivePlaylist() }
+
+  fun clearActivePlaylist() {
+    val active = _state.value.activePlaylist
+    val targetId = active?.id
+    val tracks = active?.tracks.orEmpty()
+    val localBackupPaths = tracks
+      .filter { !it.isDemo && it.path.isNotBlank() && File(it.path).exists() }
+      .map { it.path }
+    val hadOnlyDemo = tracks.isNotEmpty() && tracks.all { it.isDemo }
+    val count = tracks.size
+
+    runEngineAction(refreshService = true) { SonoraNative.nativeClearActivePlaylist() }
+
+    if (count > 0) {
+      val msg = "Cleared $count ${if (count == 1) "track" else "tracks"} from ${active?.name ?: "playlist"}"
+      when {
+        localBackupPaths.isNotEmpty() && targetId != null -> {
+          showSnackbar(
+            message = msg,
+            actionLabel = "UNDO",
+            onAction = {
+              runEngineAction(refreshService = true) {
+                if (_state.value.activePlaylistId != targetId) {
+                  SonoraNative.nativeSwitchPlaylist(targetId)
+                }
+                val arr = JSONArray()
+                localBackupPaths.forEach { arr.put(it) }
+                val added = SonoraNative.nativeImportPathsJson(arr.toString())
+                if (added > 0) {
+                  showSnackbar("Restored $added ${if (added == 1) "track" else "tracks"}")
+                }
+              }
+            },
+          )
+        }
+        hadOnlyDemo && targetId == "pl-studio-reference" -> {
+          showSnackbar(
+            message = msg,
+            actionLabel = "UNDO",
+            onAction = {
+              restoreStudioReferences()
+              showSnackbar("Restored studio references")
+            },
+          )
+        }
+        else -> {
+          showSnackbar(message = msg)
+        }
+      }
+    }
+  }
+
   fun restoreStudioReferences() = runEngineAction(refreshService = true) { SonoraNative.nativeRestoreStudioReferences() }
 
   // ── SAF File Import (Audio / Playlists / Lyrics) ───────────────────────────
 
+  fun cancelImport() {
+    importJob?.cancel()
+    importJob = null
+    _importProgress.value = null
+    showSnackbar("Import cancelled")
+  }
+
   fun importAudioFolder(treeUri: Uri, newPlaylistName: String? = null) {
-    viewModelScope.launch(Dispatchers.IO) {
+    importJob?.cancel()
+    importJob = viewModelScope.launch(Dispatchers.IO) {
       val folderLabel = resolveTreeFolderName(treeUri)
-      showToast("SCANNING FOLDER · ${folderLabel.uppercase()}…")
-
-      if (!newPlaylistName.isNullOrBlank()) {
-        SonoraNative.nativeCreatePlaylist(newPlaylistName.trim(), false, -1)
-        refreshSnapshotInternal()
-      }
-
-      val audioExts = setOf(
-        "flac", "wav", "dsf", "dff", "alac", "m4a", "mp3", "ogg",
-        "opus", "aiff", "aif", "caf", "wv", "ape", "aac", "wma", "mka",
+      _importProgress.value = ImportProgressUi(
+        label = folderLabel,
+        processed = 0,
+        total = 0,
+        skipped = 0,
+        scanning = true,
       )
 
-      val foundDocs = mutableListOf<Triple<String, Uri, String>>() // (docId, docUri, displayName)
-      var m3uOrder: List<String>? = null
+      try {
+        if (!newPlaylistName.isNullOrBlank()) {
+          SonoraNative.nativeCreatePlaylist(newPlaylistName.trim(), false, -1)
+          refreshSnapshotInternal()
+        }
 
-      fun scanDir(parentDocId: String, depth: Int) {
-        if (depth > 6) return
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-        val projection = arrayOf(
-          DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-          DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-          DocumentsContract.Document.COLUMN_MIME_TYPE,
+        val audioExts = setOf(
+          "flac", "wav", "dsf", "dff", "alac", "m4a", "mp3", "ogg",
+          "opus", "aiff", "aif", "caf", "wv", "ape", "aac", "wma", "mka",
         )
-        try {
-          appContext.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-            val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            while (cursor.moveToNext()) {
-              val childId = if (idCol >= 0) cursor.getString(idCol) else continue
-              val name = if (nameCol >= 0) cursor.getString(nameCol) ?: "" else ""
-              val mime = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "" else ""
-              if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                scanDir(childId, depth + 1)
-              } else {
-                val ext = name.substringAfterLast('.', "").lowercase()
-                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
-                if (ext in audioExts) {
-                  foundDocs.add(Triple(childId, docUri, name))
-                } else if ((ext == "m3u8" || ext == "m3u") && m3uOrder == null) {
-                  try {
-                    val raw = appContext.contentResolver.openInputStream(docUri)?.use { it.readBytes() }
-                    if (raw != null) {
-                      m3uOrder = decodeTextAuto(raw)
-                        .lines()
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() && !it.startsWith("#") }
-                        .map { it.substringAfterLast('/').substringAfterLast('\\').lowercase() }
+
+        val foundDocs = mutableListOf<Triple<String, Uri, String>>() // (docId, docUri, displayName)
+        var m3uOrder: List<String>? = null
+        var skippedUnsupported = 0
+
+        fun scanDir(parentDocId: String, depth: Int) {
+          ensureActive()
+          if (depth > 6) return
+          val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+          val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+          )
+          try {
+            appContext.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+              val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+              val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+              val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+              while (cursor.moveToNext()) {
+                ensureActive()
+                val childId = if (idCol >= 0) cursor.getString(idCol) else continue
+                val name = if (nameCol >= 0) cursor.getString(nameCol) ?: "" else ""
+                val mime = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "" else ""
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                  scanDir(childId, depth + 1)
+                } else {
+                  val ext = name.substringAfterLast('.', "").lowercase()
+                  val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                  if (ext in audioExts) {
+                    foundDocs.add(Triple(childId, docUri, name))
+                  } else if ((ext == "m3u8" || ext == "m3u") && m3uOrder == null) {
+                    try {
+                      val raw = appContext.contentResolver.openInputStream(docUri)?.use { it.readBytes() }
+                      if (raw != null) {
+                        m3uOrder = decodeTextAuto(raw)
+                          .lines()
+                          .map { it.trim() }
+                          .filter { it.isNotEmpty() && !it.startsWith("#") }
+                          .map { it.substringAfterLast('/').substringAfterLast('\\').lowercase() }
+                      }
+                    } catch (_: Exception) {
                     }
-                  } catch (_: Exception) {
+                  } else if (ext.isNotEmpty() && ext !in setOf("jpg", "jpeg", "png", "webp", "lrc", "txt", "nfo", "cue", "log", "pdf")) {
+                    skippedUnsupported++
                   }
                 }
               }
             }
-          }
-        } catch (_: Exception) {
-        }
-      }
-
-      val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-      scanDir(rootDocId, 0)
-
-      if (foundDocs.isEmpty()) {
-        showToast("NO SUPPORTED AUDIO FILES IN ${folderLabel.uppercase()}")
-        return@launch
-      }
-
-      // Preserve M3U8 playlist order if present; otherwise sort naturally by filename
-      val orderedDocs = m3uOrder?.let { order ->
-        val orderMap = order.withIndex().associate { (i, n) -> n to i }
-        foundDocs.sortedWith(compareBy({ orderMap[it.third.lowercase()] ?: Int.MAX_VALUE }, { it.third.lowercase() }))
-      } ?: foundDocs.sortedBy { it.third.lowercase() }
-
-      val importDir = File(appContext.filesDir, "imported_audio").apply { mkdirs() }
-      val importedPaths = mutableListOf<String>()
-
-      for ((docId, docUri, displayName) in orderedDocs) {
-        // Fast zero-copy path when file is readable directly on /storage/emulated/0/...
-        val directPath = resolveDirectStoragePath(docId)
-        if (directPath != null && File(directPath).let { it.exists() && it.canRead() && it.length() > 0L }) {
-          importedPaths.add(directPath)
-          continue
-        }
-
-        // Fallback: copy via SAF into app-private imported_audio cache
-        val safeName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_")
-        val prefix = shortHash(docUri.toString())
-        val destFile = File(importDir, "${prefix}_$safeName")
-        if (!destFile.exists() || destFile.length() == 0L) {
-          try {
-            appContext.contentResolver.openInputStream(docUri)?.use { input ->
-              destFile.outputStream().use { output -> input.copyTo(output) }
-            }
+          } catch (e: CancellationException) {
+            throw e
           } catch (_: Exception) {
-            continue
           }
         }
-        if (destFile.exists() && destFile.length() > 0L) {
-          importedPaths.add(destFile.absolutePath)
-        }
-      }
 
-      if (importedPaths.isNotEmpty()) {
-        val arr = JSONArray()
-        importedPaths.forEach { arr.put(it) }
-        val added = SonoraNative.nativeImportPathsJson(arr.toString())
-        refreshSnapshotInternal()
-        SonoraPlaybackService.sendAction(appContext, SonoraPlaybackService.ACTION_REFRESH)
-        showToast("IMPORTED $added TRACKS FROM ${folderLabel.uppercase()}")
-      } else {
-        showToast("COULD NOT READ AUDIO FILES IN ${folderLabel.uppercase()}")
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        scanDir(rootDocId, 0)
+
+        if (foundDocs.isEmpty()) {
+          showSnackbar("No supported audio files found in $folderLabel")
+          return@launch
+        }
+
+        // Preserve M3U8 playlist order if present; otherwise sort naturally by filename
+        val orderedDocs = m3uOrder?.let { order ->
+          val orderMap = order.withIndex().associate { (i, n) -> n to i }
+          foundDocs.sortedWith(compareBy({ orderMap[it.third.lowercase()] ?: Int.MAX_VALUE }, { it.third.lowercase() }))
+        } ?: foundDocs.sortedBy { it.third.lowercase() }
+
+        val importDir = File(appContext.filesDir, "imported_audio").apply { mkdirs() }
+        val importedPaths = mutableListOf<String>()
+        var skippedFailed = 0
+        val total = orderedDocs.size
+
+        orderedDocs.forEachIndexed { idx, (docId, docUri, displayName) ->
+          ensureActive()
+          _importProgress.value = ImportProgressUi(
+            label = folderLabel,
+            processed = idx + 1,
+            total = total,
+            skipped = skippedFailed + skippedUnsupported,
+            scanning = false,
+          )
+
+          // Fast zero-copy path when file is readable directly on /storage/emulated/0/...
+          val directPath = resolveDirectStoragePath(docId)
+          if (directPath != null && File(directPath).let { it.exists() && it.canRead() && it.length() > 0L }) {
+            importedPaths.add(directPath)
+            return@forEachIndexed
+          }
+
+          // Fallback: copy via SAF into app-private imported_audio cache
+          val safeName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_")
+          val prefix = shortHash(docUri.toString())
+          val destFile = File(importDir, "${prefix}_$safeName")
+          if (!destFile.exists() || destFile.length() == 0L) {
+            try {
+              appContext.contentResolver.openInputStream(docUri)?.use { input ->
+                destFile.outputStream().use { output -> input.copyTo(output) }
+              }
+            } catch (e: CancellationException) {
+              throw e
+            } catch (_: Exception) {
+              skippedFailed++
+              return@forEachIndexed
+            }
+          }
+          if (destFile.exists() && destFile.length() > 0L) {
+            importedPaths.add(destFile.absolutePath)
+          } else {
+            skippedFailed++
+          }
+        }
+
+        val totalSkipped = skippedFailed + skippedUnsupported
+        if (importedPaths.isNotEmpty()) {
+          val arr = JSONArray()
+          importedPaths.forEach { arr.put(it) }
+          val added = SonoraNative.nativeImportPathsJson(arr.toString())
+          val engineRejected = (importedPaths.size - added).coerceAtLeast(0)
+          val reportedSkipped = totalSkipped + engineRejected
+          refreshSnapshotInternal()
+          SonoraPlaybackService.sendAction(appContext, SonoraPlaybackService.ACTION_REFRESH)
+          val skipSuffix = if (reportedSkipped > 0) " ($reportedSkipped skipped)" else ""
+          showSnackbar("Imported $added ${if (added == 1) "track" else "tracks"} from $folderLabel$skipSuffix")
+        } else {
+          showSnackbar("Could not read audio files in $folderLabel ($totalSkipped skipped)")
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        showSnackbar(mapUserFriendlyError(e, "Could not import folder $folderLabel. Check storage permissions and try again."))
+      } finally {
+        _importProgress.value = null
       }
     }
   }
@@ -349,35 +584,69 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
 
   fun importAudioUris(uris: List<Uri>) {
     if (uris.isEmpty()) return
-    viewModelScope.launch(Dispatchers.IO) {
-      val importDir = File(appContext.filesDir, "imported_audio").apply { mkdirs() }
-      val importedPaths = mutableListOf<String>()
-      for (uri in uris) {
-        val displayName = resolveDisplayName(uri) ?: "track_${System.currentTimeMillis()}.flac"
-        val safeName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_")
-        val prefix = shortHash(uri.toString())
-        val destFile = File(importDir, "${prefix}_$safeName")
-        if (!destFile.exists() || destFile.length() == 0L) {
-          try {
-            appContext.contentResolver.openInputStream(uri)?.use { input ->
-              destFile.outputStream().use { output -> input.copyTo(output) }
+    importJob?.cancel()
+    importJob = viewModelScope.launch(Dispatchers.IO) {
+      val total = uris.size
+      _importProgress.value = ImportProgressUi(
+        label = if (total == 1) "Audio file" else "$total audio files",
+        processed = 0,
+        total = total,
+        skipped = 0,
+        scanning = false,
+      )
+      try {
+        val importDir = File(appContext.filesDir, "imported_audio").apply { mkdirs() }
+        val importedPaths = mutableListOf<String>()
+        var skipped = 0
+        uris.forEachIndexed { idx, uri ->
+          ensureActive()
+          val displayName = resolveDisplayName(uri) ?: "track_${System.currentTimeMillis()}.flac"
+          _importProgress.value = ImportProgressUi(
+            label = displayName,
+            processed = idx + 1,
+            total = total,
+            skipped = skipped,
+            scanning = false,
+          )
+          val safeName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_")
+          val prefix = shortHash(uri.toString())
+          val destFile = File(importDir, "${prefix}_$safeName")
+          if (!destFile.exists() || destFile.length() == 0L) {
+            try {
+              appContext.contentResolver.openInputStream(uri)?.use { input ->
+                destFile.outputStream().use { output -> input.copyTo(output) }
+              }
+            } catch (e: CancellationException) {
+              throw e
+            } catch (_: Exception) {
+              skipped++
+              return@forEachIndexed
             }
-          } catch (_: Exception) {
-            continue
+          }
+          if (destFile.exists() && destFile.length() > 0L) {
+            importedPaths.add(destFile.absolutePath)
+          } else {
+            skipped++
           }
         }
-        if (destFile.exists() && destFile.length() > 0L) {
-          importedPaths.add(destFile.absolutePath)
+        if (importedPaths.isNotEmpty()) {
+          val arr = JSONArray()
+          importedPaths.forEach { arr.put(it) }
+          val added = SonoraNative.nativeImportPathsJson(arr.toString())
+          val totalSkipped = skipped + (importedPaths.size - added).coerceAtLeast(0)
+          refreshSnapshotInternal()
+          SonoraPlaybackService.sendAction(appContext, SonoraPlaybackService.ACTION_REFRESH)
+          val skipSuffix = if (totalSkipped > 0) " ($totalSkipped skipped)" else ""
+          showSnackbar("Imported $added ${if (added == 1) "track" else "tracks"}$skipSuffix")
+        } else {
+          showSnackbar("No supported audio files could be imported ($skipped skipped)")
         }
-      }
-      if (importedPaths.isNotEmpty()) {
-        val arr = JSONArray()
-        importedPaths.forEach { arr.put(it) }
-        SonoraNative.nativeImportPathsJson(arr.toString())
-        refreshSnapshotInternal()
-        SonoraPlaybackService.sendAction(appContext, SonoraPlaybackService.ACTION_REFRESH)
-      } else {
-        showToast("NO SUPPORTED AUDIO FILES IMPORTED")
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        showSnackbar(mapUserFriendlyError(e, "Could not import selected files. Try again."))
+      } finally {
+        _importProgress.value = null
       }
     }
   }
@@ -386,12 +655,16 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch(Dispatchers.IO) {
       try {
         val name = resolveDisplayName(uri) ?: "uploaded.lrc"
-        val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@launch
+        val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: run {
+          showSnackbar("Could not open lyrics file. Check permissions and try again.")
+          return@launch
+        }
         val text = decodeTextAuto(bytes)
         SonoraNative.nativeUploadLyricsText(text, "Uploaded · $name")
         refreshSnapshotInternal()
+        showSnackbar("Loaded lyrics from $name")
       } catch (e: Exception) {
-        showToast("LYRICS UPLOAD FAILED · ${e.message}")
+        showSnackbar(mapUserFriendlyError(e, "Could not import lyrics file. Check that it is a valid .lrc or .txt file."))
       }
     }
   }
@@ -415,11 +688,16 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         if (fetched != null) {
           SonoraNative.nativeUploadLyricsText(fetched.first, fetched.second)
           refreshSnapshotInternal()
+          showSnackbar("Fetched lyrics from ${fetched.second}")
         } else {
-          showToast("NO ONLINE LYRICS FOUND ON LRCLIB")
+          showSnackbar("No online lyrics found for this track")
         }
       } catch (e: Exception) {
-        showToast("ONLINE LYRICS LOOKUP FAILED")
+        showSnackbar(
+          message = mapUserFriendlyError(e, "Could not fetch online lyrics. Check your connection and tap Retry."),
+          actionLabel = "RETRY",
+          onAction = { fetchOnlineLyrics() },
+        )
       } finally {
         _fetchingLyrics.value = false
       }
@@ -443,13 +721,16 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   fun importPluginFromUri(uri: Uri) {
     viewModelScope.launch(Dispatchers.IO) {
       try {
-        val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@launch
+        val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: run {
+          showSnackbar("Could not open plugin file. Check permissions and try again.")
+          return@launch
+        }
         val text = decodeTextAuto(bytes)
         val msg = SonoraNative.nativeImportPluginJson(text)
         refreshPluginsInternal()
-        showToast(msg)
+        showSnackbar(msg)
       } catch (e: Exception) {
-        showToast("PLUGIN IMPORT FAILED · ${e.message}")
+        showSnackbar(mapUserFriendlyError(e, "Could not import plugin JSON. Verify the manifest format and try again."))
       }
     }
   }
@@ -581,7 +862,9 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
       }
     } catch (e: Exception) {
       if (manual) {
-        _updateState.value = AndroidUpdateState.Error(e.message ?: "Network error")
+        _updateState.value = AndroidUpdateState.Error(
+          mapUserFriendlyError(e, "Could not check for updates right now. Check your internet connection and tap Retry."),
+        )
       } else {
         _updateState.value = AndroidUpdateState.Idle
       }
@@ -602,16 +885,18 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         _updateState.value = AndroidUpdateState.Downloading(release, dl, total)
       }
       _updateState.value = AndroidUpdateState.ReadyToInstall(release, apkFile)
-      showToast("SONORA v${release.version} READY TO INSTALL")
+      showSnackbar("Sonora v${release.version} is ready to install")
     } catch (e: Exception) {
-      _updateState.value = AndroidUpdateState.Error(e.message ?: "Download failed")
+      _updateState.value = AndroidUpdateState.Error(
+        mapUserFriendlyError(e, "Update download failed. Check your connection or free storage and tap Retry."),
+      )
     }
   }
 
   fun installDownloadedApk(apkFile: File, release: AndroidReleaseInfo) {
     val guidance = SonoraUpdater.launchApkInstaller(appContext, apkFile, release)
     if (guidance != null) {
-      showToast(guidance)
+      showSnackbar(guidance)
     }
   }
 
@@ -623,7 +908,7 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
 
   fun skipUpdateVersion(version: String) {
     updateAutoUpdatePrefs { it.copy(skippedVersion = version) }
-    showToast("SKIPPED SONORA v$version")
+    showSnackbar("Skipped Sonora v$version")
   }
 
   fun openCurrentPatchNotes() {

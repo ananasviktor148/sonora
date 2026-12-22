@@ -73,17 +73,16 @@ object SonoraUpdater {
   const val GITHUB_RELEASES_PAGE = "https://github.com/ananasviktor148/sonora/releases"
   const val AUTO_CHECK_INTERVAL_SECS = 6L * 3600L
 
-  const val CURRENT_RELEASE_TITLE = "Sonora v1.2.2 — Folder Playlist Import, Atelier R1 & Auto-Update"
-  const val CURRENT_RELEASE_NOTES = """## Highlights
-- **Select Folder on Playlist Creation**: Tap `+ NEW` → `SELECT FOLDER` (or `+ FOLDER`) to import an entire music folder into a playlist in one tap, with automatic playlist naming, zero-copy direct storage playback, and `.m3u8` track ordering.
-- **Built-In Android Auto-Updater**: Checks GitHub Releases, downloads signed ARM64 APKs with live progress, launches Android's package installer in one tap, and opens What's New patch notes after updating.
-- **Atelier R1 Android Redesign**: Smooth Ink Curve 2048-pt FFT analyzer, 3-row IN/DSP/OUT studio patchbay, circular vermilion Variant D transport dial, dynamic Light/Dark system bars, and one-tap Quick Audio Profiles.
-- **64-Bit Multi-Channel Upmixer (4.0 / 5.1 / 7.1)**: Real-time stereo-to-surround expansion with Mid/Side center extraction, 24 dB/oct Linkwitz-Riley LFE crossover, Haas surround delay lines, and live 4/6/8-channel VU meters & Mute/Solo.
-- **Play Next & Up Next Queue**: Tap `NEXT` on any track row (or use the row menu) to queue tracks to play next, with a live `UP NEXT` drawer in Playlists.
+  const val CURRENT_RELEASE_TITLE = "Sonora v1.2.3 — Atelier R1 × Material 3 Overhaul, WCAG AA Contrast & Tactile Craft"
+  const val CURRENT_RELEASE_NOTES = """## Android Highlights
+- **Atelier R1 Themed Through Material 3**: Consolidated navigation into 5 adaptive destinations (`Playing`, `Lists`, `Lyrics`, `DSP` with embedded `Plugins`, and `Mix/EQ`) using Material 3 `NavigationBar` on phones and `NavigationRail` on tablets/foldables, backed by `LocalSonoraColors` and full `MaterialTheme.typography` roles (≥11 sp legibility floor).
+- **Single-Viewport Now Playing**: Compact hero deck with a tappable `IN / DSP / OUT` patchbay row, distinct Repeat labels (`RPT OFF` / `RPT ONE` / `RPT 1` / `RPT ALL`), and a segmented `SPECTRUM | METERS | SIGNAL` instrumentation deck with standby cues.
+- **Redesigned Mix/EQ Studio**: Split into two focused sub-decks — **Mixer & Upmix** (live Channel Console paired with Surround Upmixer) and **10-Band Peace EQ** (live analytical RBJ biquad curve, persistent **A / B / A→B** compare slots, scrollable preset strip, vertical fader bank, and tap-to-center Balance).
+- **Playlists, Queue, Lyrics & Plugins Ergonomics**: Material 3 Snackbar **UNDO** for Clear/Remove actions, delete confirmations, expandable Up Next bottom sheet, dedicated Reorder mode, `BackHandler` support, inline LRC `+ STAMP` timing, contextual `?` Help sheets, and determinate SAF import progress with Cancel.
+- **Accessibility & Micro-Craft**: ≥48 dp touch targets across all controls, 22 crisp vector icons, 70 Compose `semantics` declarations, reduced-motion-safe press feedback, and tabular numerals.
 
-## Peace EQ & Engine
-- **Peace EQ Controls**: Added Prevent Clipping (`NO-CLIP`), L/R Balance, Swap L/R, and Mono Sum controls.
-- **Frame-Aligned Multi-Channel Engine**: Clean whole-frame metering and surround routing across all channel layouts."""
+## Windows Desktop Highlights
+- **Windows-Honest Title Bar & WCAG AA Contrast Parity**: Native-feeling Atelier R1 Windows title bar, Light/Dark WCAG AA contrast parity with Android, playlist deletion confirmation, paused meter/FFT standby captions, and zero-jitter fixed-width numeric readouts."""
 
   private const val PREFS_NAME = "sonora_updater_prefs"
   private const val KEY_AUTO_CHECK = "auto_check_enabled"
@@ -98,9 +97,9 @@ object SonoraUpdater {
   fun installedVersion(context: Context): String {
     return try {
       val info = context.packageManager.getPackageInfo(context.packageName, 0)
-      info.versionName?.trim().takeUnless { it.isNullOrEmpty() } ?: "1.2.1"
+      info.versionName?.trim().takeUnless { it.isNullOrEmpty() } ?: "1.2.3"
     } catch (_: Exception) {
-      "1.2.1"
+      "1.2.3"
     }
   }
 

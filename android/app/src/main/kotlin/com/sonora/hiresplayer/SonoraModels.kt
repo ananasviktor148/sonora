@@ -2,7 +2,54 @@ package com.sonora.hiresplayer
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import kotlin.math.roundToInt
+
+data class ImportProgressUi(
+  val label: String,
+  val processed: Int,
+  val total: Int,
+  val skipped: Int = 0,
+  val scanning: Boolean = false,
+)
+
+data class SnackbarEventUi(
+  val id: Long = System.nanoTime(),
+  val message: String,
+  val actionLabel: String? = null,
+  val onAction: (() -> Unit)? = null,
+)
+
+fun mapUserFriendlyError(error: Throwable, fallback: String): String {
+  val raw = error.message.orEmpty()
+  return when {
+    error is UnknownHostException ->
+      "Could not reach the server. Check your internet connection and tap Retry."
+    error is SocketTimeoutException ->
+      "Connection timed out. Check your connection and tap Retry."
+    error is SSLException ->
+      "Secure connection failed. Check your network or device clock and tap Retry."
+    error is FileNotFoundException || error is SecurityException ->
+      "Could not read that file. Check storage permissions and try again."
+    raw.contains("HTTP 403", ignoreCase = true) || raw.contains("HTTP 429", ignoreCase = true) ->
+      "Server rate limit reached. Wait a moment and tap Retry."
+    raw.contains("HTTP 404", ignoreCase = true) ->
+      "Requested release or resource was not found. Tap Retry later."
+    raw.contains("HTTP 5", ignoreCase = true) ->
+      "Server is temporarily unavailable. Please tap Retry in a moment."
+    raw.contains("corrupted", ignoreCase = true) || raw.contains("invalid", ignoreCase = true) ->
+      "The downloaded file appears incomplete or invalid. Please tap Retry."
+    raw.contains("No Android APK", ignoreCase = true) ->
+      "This release does not include an Android APK yet. View All Releases on GitHub."
+    error is IOException ->
+      "Could not complete the transfer. Check your connection or storage and try again."
+    else -> fallback
+  }
+}
 
 data class TrackInfoUi(
   val title: String = "",
@@ -262,8 +309,11 @@ data class SonoraState(
 }
 
 object SonoraJsonParser {
-  fun parseSnapshot(raw: String): SonoraState {
-    if (raw.isBlank() || raw == "{}") return SonoraState()
+  fun parseSnapshot(raw: String, fallback: SonoraState = SonoraState()): SonoraState =
+    parseSnapshotOrNull(raw) ?: fallback
+
+  fun parseSnapshotOrNull(raw: String): SonoraState? {
+    if (raw.isBlank() || raw == "{}") return null
     return try {
       val root = JSONObject(raw)
       val trackObj = root.optJSONObject("track_info")
@@ -463,7 +513,7 @@ object SonoraJsonParser {
         toast = if (root.isNull("toast")) null else root.optString("toast"),
       )
     } catch (_: Exception) {
-      SonoraState()
+      null
     }
   }
 
@@ -588,7 +638,11 @@ data class PluginsSnapshotUi(
 )
 
 object SonoraPluginsJsonParser {
-  fun parse(raw: String): PluginsSnapshotUi {
+  fun parse(raw: String, fallback: PluginsSnapshotUi = PluginsSnapshotUi()): PluginsSnapshotUi =
+    parseOrNull(raw) ?: fallback
+
+  fun parseOrNull(raw: String): PluginsSnapshotUi? {
+    if (raw.isBlank()) return null
     return try {
       val root = JSONObject(raw)
       val arr = root.optJSONArray("plugins") ?: JSONArray()
@@ -649,7 +703,7 @@ object SonoraPluginsJsonParser {
         hookLogs = logs,
       )
     } catch (_: Exception) {
-      PluginsSnapshotUi()
+      null
     }
   }
 }
