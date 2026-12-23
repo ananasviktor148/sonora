@@ -4,7 +4,6 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -120,580 +119,591 @@ fun PlaylistsScreen(
     }
   }
 
-  Column(
-    modifier = Modifier
-      .fillMaxSize()
-      .padding(horizontal = 16.dp, vertical = 12.dp),
+  // Unified scrolling LazyColumn so the entire viewport opens up while browsing long playlists
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     // ── Playlist Management Card ──
-    PlaylistSurfaceCard(fillColor = Surface, borderColor = Rule) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        SwissKicker("PLAYLISTS", color = Brass, modifier = Modifier.weight(1f))
-        SwissPrimaryButton(
-          label = "+ NEW",
-          onClick = {
-            createSeedTrackIdx = -1
-            selectedFolderUriForNew = null
-            showCreateDialog = true
-          },
-        )
-        Box {
-          AtelierIconButton(
-            icon = SonoraIconMore,
-            contentDescription = "Playlist options",
-            onClick = { showPlaylistMenu = true },
-            tint = Ink,
-            containerColor = SurfaceAlt,
-            borderColor = RuleStrong,
-          )
-          DropdownMenu(
-            expanded = showPlaylistMenu,
-            onDismissRequest = { showPlaylistMenu = false },
-            containerColor = SurfaceAlt,
-          ) {
-            DropdownMenuItem(
-              text = { Text("Rename Playlist…", color = Ink, style = MaterialTheme.typography.bodyMedium) },
-              onClick = {
-                showPlaylistMenu = false
-                showRenameDialog = true
-              },
-            )
-            DropdownMenuItem(
-              text = { Text("Duplicate Playlist", color = Ink, style = MaterialTheme.typography.bodyMedium) },
-              onClick = {
-                showPlaylistMenu = false
-                onDuplicatePlaylist(activeId)
-              },
-            )
-            DropdownMenuItem(
-              text = { Text("Add Studio Reference Tracks", color = Brass, style = MaterialTheme.typography.bodyMedium) },
-              onClick = {
-                showPlaylistMenu = false
-                onRestoreReferences()
-              },
-            )
-            DropdownMenuItem(
-              text = { Text("Clear Tracks", color = InkDim, style = MaterialTheme.typography.bodyMedium) },
-              onClick = {
-                showPlaylistMenu = false
-                onClearActive()
-              },
-            )
-            HorizontalDivider(color = Rule)
-            DropdownMenuItem(
-              text = { Text("Delete Playlist", color = Alert, style = MaterialTheme.typography.bodyMedium) },
-              onClick = {
-                showPlaylistMenu = false
-                showDeleteConfirm = true
-              },
-            )
-          }
-        }
-      }
-
-      Spacer(Modifier.height(10.dp))
-
-      // Full-Width Playlist Switcher (>= 48 dp touch target)
-      Box(modifier = Modifier.fillMaxWidth()) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(Ground)
-            .border(1.dp, RuleStrong, RoundedCornerShape(6.dp))
-            .clickable { showSwitcherMenu = true }
-            .semantics(mergeDescendants = true) {
-              contentDescription = "Switch playlist, current ${activePl?.name ?: "Queue"}"
-              role = Role.DropdownList
-            }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = activePl?.name ?: "Queue",
-            style = MaterialTheme.typography.titleMedium,
-            color = Ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-          )
-          Spacer(Modifier.width(8.dp))
-          Text(
-            text = "${String.format("%02d", activeTracks.size)} · ${formatTime(activePl?.totalDuration ?: 0.0)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = InkDim,
-            maxLines = 1,
-            softWrap = false,
-          )
-          Spacer(Modifier.width(6.dp))
-          Icon(
-            imageVector = SonoraIconArrowDown,
-            contentDescription = null,
-            tint = InkDim,
-            modifier = Modifier.size(18.dp),
-          )
-        }
-
-        DropdownMenu(
-          expanded = showSwitcherMenu,
-          onDismissRequest = { showSwitcherMenu = false },
-          containerColor = SurfaceAlt,
-        ) {
-          state.playlists.forEach { pl ->
-            val isPlayingPl = state.playingPlaylistId == pl.id && state.isPlaying
-            val isSel = pl.id == activeId
-            DropdownMenuItem(
-              leadingIcon = if (isPlayingPl) {
-                {
-                  Icon(
-                    imageVector = SonoraIconPlay,
-                    contentDescription = "Playing",
-                    tint = Signal,
-                    modifier = Modifier.size(16.dp),
-                  )
-                }
-              } else null,
-              text = {
-                Text(
-                  text = "${pl.name} (${String.format("%02d", pl.tracks.size)} · ${formatTime(pl.totalDuration)})",
-                  color = if (isSel) Signal else Ink,
-                  fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
-                  style = MaterialTheme.typography.bodyMedium,
-                )
-              },
-              onClick = {
-                showSwitcherMenu = false
-                onSwitchPlaylist(pl.id)
-              },
-            )
-          }
-        }
-      }
-
-      Spacer(Modifier.height(10.dp))
-
-      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SwissPrimaryButton("+ FILES / M3U", onClick = onOpenAudioFiles, modifier = Modifier.weight(1f))
-        SwissSecondaryButton(
-          label = "+ FOLDER",
-          onClick = { addFolderToActivePicker.launch(null) },
-          accent = Brass,
-          modifier = Modifier.weight(1f),
-        )
-      }
-    }
-
-    Spacer(Modifier.height(10.dp))
-
-    // Search Filter + Reorder Mode Toggle
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      OutlinedTextField(
-        value = searchQuery,
-        onValueChange = { searchQuery = it },
-        placeholder = {
-          Text(
-            "Filter tracks, artist, format…",
-            color = InkMute,
-            style = MaterialTheme.typography.bodyMedium,
-          )
-        },
-        textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink),
-        singleLine = true,
-        shape = RoundedCornerShape(8.dp),
-        trailingIcon = if (searchQuery.isNotEmpty()) {
-          {
-            AtelierIconButton(
-              icon = SonoraIconClose,
-              contentDescription = "Clear search",
-              onClick = { searchQuery = "" },
-              tint = InkDim,
-              borderColor = null,
-              iconSize = 18,
-            )
-          }
-        } else null,
-        colors = OutlinedTextFieldDefaults.colors(
-          focusedBorderColor = Signal,
-          unfocusedBorderColor = Rule,
-          focusedContainerColor = Ground,
-          unfocusedContainerColor = Ground,
-          focusedTextColor = Ink,
-          unfocusedTextColor = Ink,
-        ),
-        modifier = Modifier.weight(1f),
-      )
-
-      if (activeTracks.size > 1) {
-        StableReorderToggleChip(
-          label = if (reorderMode) "DONE" else "REORDER",
-          reservedLabels = listOf("REORDER", "DONE"),
-          selected = reorderMode,
-          accent = Brass,
-          onClick = {
-            if (!reorderMode && searchQuery.isNotBlank()) {
-              searchQuery = ""
-            }
-            reorderMode = !reorderMode
-          },
-          modifier = Modifier.widthIn(min = 92.dp),
-        )
-      }
-    }
-
-    if (reorderMode) {
-      Spacer(Modifier.height(6.dp))
-      Text(
-        text = "Tap the up and down arrows on any track to reorder. Tap DONE when finished.",
-        style = MaterialTheme.typography.labelSmall,
-        fontFamily = CleanSans,
-        color = Brass,
-      )
-    }
-
-    Spacer(Modifier.height(10.dp))
-
-    // ── Compact UP NEXT Queue Drawer (shown when user queues tracks) ──
-    if (state.upNext.isNotEmpty()) {
-      PlaylistSurfaceCard(fillColor = Surface, borderColor = RuleStrong) {
+    item(key = "playlist_header") {
+      PlaylistSurfaceCard(fillColor = Surface, borderColor = Rule) {
+        // Row 1: Playlist Switcher + New + Overflow Menu
         Row(
           modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          SwissKicker("UP NEXT · ${state.upNext.size}", color = Signal, modifier = Modifier.weight(1f))
-          SwissGhostButton(label = "CLEAR", onClick = onClearUpNext)
-        }
-        Spacer(Modifier.height(6.dp))
-        state.upNext.take(4).forEachIndexed { qi, item ->
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .heightIn(min = 48.dp)
-              .clip(RoundedCornerShape(6.dp))
-              .clickable { onPlayUpNextAt(qi) }
-              .padding(start = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              text = "#${qi + 1}",
-              style = MaterialTheme.typography.labelSmall,
-              fontWeight = FontWeight.Bold,
-              color = Signal,
-              maxLines = 1,
-              softWrap = false,
-              modifier = Modifier.widthIn(min = 32.dp),
-            )
-            Text(
-              text = item.title,
-              style = MaterialTheme.typography.bodyMedium,
-              color = Ink,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f),
-            )
+          Box(modifier = Modifier.weight(1f)) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Ground)
+                .border(1.dp, RuleStrong, RoundedCornerShape(10.dp))
+                .clickable { showSwitcherMenu = true }
+                .semantics(mergeDescendants = true) {
+                  contentDescription = "Switch playlist, current ${activePl?.name ?: "Queue"}"
+                  role = Role.DropdownList
+                }
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = activePl?.name ?: "Queue",
+                  style = MaterialTheme.typography.titleMedium,
+                  color = Ink,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                  text = "${String.format("%02d", activeTracks.size)} TRACKS · ${formatTime(activePl?.totalDuration ?: 0.0)}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = InkMute,
+                  maxLines = 1,
+                  softWrap = false,
+                )
+              }
+              Spacer(Modifier.width(8.dp))
+              Icon(
+                imageVector = SonoraIconArrowDown,
+                contentDescription = null,
+                tint = InkDim,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+
+            DropdownMenu(
+              expanded = showSwitcherMenu,
+              onDismissRequest = { showSwitcherMenu = false },
+              containerColor = SurfaceAlt,
+            ) {
+              state.playlists.forEach { pl ->
+                val isPlayingPl = state.playingPlaylistId == pl.id && state.isPlaying
+                val isSel = pl.id == activeId
+                DropdownMenuItem(
+                  leadingIcon = if (isPlayingPl) {
+                    {
+                      Icon(
+                        imageVector = SonoraIconPlay,
+                        contentDescription = "Playing",
+                        tint = Signal,
+                        modifier = Modifier.size(16.dp),
+                      )
+                    }
+                  } else null,
+                  text = {
+                    Text(
+                      text = "${pl.name} (${String.format("%02d", pl.tracks.size)} · ${formatTime(pl.totalDuration)})",
+                      color = if (isSel) Signal else Ink,
+                      fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                      style = MaterialTheme.typography.bodyMedium,
+                    )
+                  },
+                  onClick = {
+                    showSwitcherMenu = false
+                    onSwitchPlaylist(pl.id)
+                  },
+                )
+              }
+            }
+          }
+
+          AtelierIconButton(
+            icon = SonoraIconAdd,
+            contentDescription = "Create new playlist",
+            onClick = {
+              createSeedTrackIdx = -1
+              selectedFolderUriForNew = null
+              showCreateDialog = true
+            },
+            tint = OnSignal,
+            containerColor = Signal,
+            borderColor = null,
+            iconSize = 20,
+          )
+
+          Box {
             AtelierIconButton(
-              icon = SonoraIconClose,
-              contentDescription = "Remove ${item.title} from Up Next",
-              onClick = { onRemoveUpNext(qi) },
-              tint = InkMute,
-              borderColor = null,
-              iconSize = 18,
+              icon = SonoraIconMore,
+              contentDescription = "Playlist options",
+              onClick = { showPlaylistMenu = true },
+              tint = Ink,
+              containerColor = SurfaceAlt,
+              borderColor = RuleStrong,
             )
+            DropdownMenu(
+              expanded = showPlaylistMenu,
+              onDismissRequest = { showPlaylistMenu = false },
+              containerColor = SurfaceAlt,
+            ) {
+              DropdownMenuItem(
+                text = { Text("Rename Playlist…", color = Ink, style = MaterialTheme.typography.bodyMedium) },
+                onClick = {
+                  showPlaylistMenu = false
+                  showRenameDialog = true
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("Duplicate Playlist", color = Ink, style = MaterialTheme.typography.bodyMedium) },
+                onClick = {
+                  showPlaylistMenu = false
+                  onDuplicatePlaylist(activeId)
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("Add Studio Reference Tracks", color = Brass, style = MaterialTheme.typography.bodyMedium) },
+                onClick = {
+                  showPlaylistMenu = false
+                  onRestoreReferences()
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("Clear Tracks", color = InkDim, style = MaterialTheme.typography.bodyMedium) },
+                onClick = {
+                  showPlaylistMenu = false
+                  onClearActive()
+                },
+              )
+              HorizontalDivider(color = Rule)
+              DropdownMenuItem(
+                text = { Text("Delete Playlist", color = Alert, style = MaterialTheme.typography.bodyMedium) },
+                onClick = {
+                  showPlaylistMenu = false
+                  showDeleteConfirm = true
+                },
+              )
+            }
           }
         }
-        if (state.upNext.size > 4) {
-          Spacer(Modifier.height(6.dp))
+
+        Spacer(Modifier.height(12.dp))
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          SwissPrimaryButton("+ FILES / M3U", onClick = onOpenAudioFiles, modifier = Modifier.weight(1f))
           SwissSecondaryButton(
-            label = "+${state.upNext.size - 4} MORE IN QUEUE",
-            onClick = { showUpNextSheet = true },
-            accent = Signal,
-            modifier = Modifier.fillMaxWidth(),
+            label = "+ FOLDER",
+            onClick = { addFolderToActivePicker.launch(null) },
+            accent = Brass,
+            modifier = Modifier.weight(1f),
           )
         }
       }
-      Spacer(Modifier.height(10.dp))
+    }
+
+    // ── Search Filter + Reorder Mode Toggle ──
+    item(key = "search_bar") {
+      Column(modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = {
+              Text(
+                "Filter tracks, artist, format…",
+                color = InkMute,
+                style = MaterialTheme.typography.bodyMedium,
+              )
+            },
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink),
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            trailingIcon = if (searchQuery.isNotEmpty()) {
+              {
+                AtelierIconButton(
+                  icon = SonoraIconClose,
+                  contentDescription = "Clear search",
+                  onClick = { searchQuery = "" },
+                  tint = InkDim,
+                  borderColor = null,
+                  iconSize = 18,
+                )
+              }
+            } else null,
+            colors = OutlinedTextFieldDefaults.colors(
+              focusedBorderColor = Signal,
+              unfocusedBorderColor = Rule,
+              focusedContainerColor = Surface,
+              unfocusedContainerColor = Surface,
+              focusedTextColor = Ink,
+              unfocusedTextColor = Ink,
+            ),
+            modifier = Modifier.weight(1f),
+          )
+
+          if (activeTracks.size > 1) {
+            StableReorderToggleChip(
+              label = if (reorderMode) "DONE" else "REORDER",
+              reservedLabels = listOf("REORDER", "DONE"),
+              selected = reorderMode,
+              accent = Brass,
+              onClick = {
+                if (!reorderMode && searchQuery.isNotBlank()) {
+                  searchQuery = ""
+                }
+                reorderMode = !reorderMode
+              },
+              modifier = Modifier.widthIn(min = 94.dp),
+            )
+          }
+        }
+
+        if (reorderMode) {
+          Spacer(Modifier.height(8.dp))
+          Text(
+            text = "Tap the up and down arrows on any track to reorder. Tap DONE when finished.",
+            style = MaterialTheme.typography.bodySmall,
+            color = Brass,
+          )
+        }
+      }
+    }
+
+    // ── Compact UP NEXT Queue Drawer (shown when user queues tracks) ──
+    if (state.upNext.isNotEmpty()) {
+      item(key = "up_next_drawer") {
+        PlaylistSurfaceCard(fillColor = Surface, borderColor = RuleStrong) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            SwissKicker("UP NEXT · ${state.upNext.size}", color = Signal, modifier = Modifier.weight(1f))
+            SwissGhostButton(label = "CLEAR", onClick = onClearUpNext)
+          }
+          Spacer(Modifier.height(8.dp))
+          state.upNext.take(4).forEachIndexed { qi, item ->
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { onPlayUpNextAt(qi) }
+                .padding(start = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "#${qi + 1}",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = Signal,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.widthIn(min = 34.dp),
+              )
+              Text(
+                text = item.title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              AtelierIconButton(
+                icon = SonoraIconClose,
+                contentDescription = "Remove ${item.title} from Up Next",
+                onClick = { onRemoveUpNext(qi) },
+                tint = InkMute,
+                borderColor = null,
+                iconSize = 18,
+              )
+            }
+          }
+          if (state.upNext.size > 4) {
+            Spacer(Modifier.height(8.dp))
+            SwissSecondaryButton(
+              label = "+${state.upNext.size - 4} MORE IN QUEUE",
+              onClick = { showUpNextSheet = true },
+              accent = Signal,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+        }
+      }
     }
 
     if (activeTracks.isEmpty()) {
-      PlaylistSurfaceCard(fillColor = Surface, borderColor = Rule) {
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 18.dp),
-          horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-          SwissKicker("PLAYLIST EMPTY", color = InkDim)
-          Spacer(Modifier.height(8.dp))
-          Text(
-            text = "Add FLAC, DSD (DSF/DFF), WAV, ALAC, MP3, or M3U8 files from your phone storage.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = InkMute,
-          )
-          Spacer(Modifier.height(14.dp))
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SwissPrimaryButton("+ ADD FILES", onClick = onOpenAudioFiles)
-            SwissSecondaryButton("STUDIO REFERENCES", onClick = onRestoreReferences, accent = Brass)
+      item(key = "empty_playlist") {
+        PlaylistSurfaceCard(fillColor = Surface, borderColor = Rule) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 28.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+          ) {
+            SwissKicker("PLAYLIST EMPTY", color = InkDim)
+            Spacer(Modifier.height(10.dp))
+            Text(
+              text = "Add FLAC, DSD (DSF/DFF), WAV, ALAC, MP3, or M3U8 files from your phone storage.",
+              style = MaterialTheme.typography.bodyMedium,
+              color = InkMute,
+              textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+              SwissPrimaryButton("+ ADD FILES", onClick = onOpenAudioFiles)
+              SwissSecondaryButton("STUDIO REFERENCES", onClick = onRestoreReferences, accent = Brass)
+            }
           }
         }
       }
     } else if (filteredIndexed.isEmpty()) {
-      PlaylistSurfaceCard(fillColor = Surface, borderColor = RuleStrong) {
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 20.dp),
-          horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-          SwissKicker("NO MATCHING TRACKS", color = Brass)
-          Spacer(Modifier.height(8.dp))
-          Text(
-            text = "No tracks match \"${searchQuery.trim()}\"",
-            style = MaterialTheme.typography.bodyMedium,
-            color = InkDim,
-          )
-          Spacer(Modifier.height(14.dp))
-          SwissPrimaryButton(
-            label = "CLEAR FILTER",
-            onClick = { searchQuery = "" },
-          )
+      item(key = "no_matches") {
+        PlaylistSurfaceCard(fillColor = Surface, borderColor = RuleStrong) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 28.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+          ) {
+            SwissKicker("NO MATCHING TRACKS", color = Brass)
+            Spacer(Modifier.height(10.dp))
+            Text(
+              text = "No tracks match \"${searchQuery.trim()}\"",
+              style = MaterialTheme.typography.bodyMedium,
+              color = InkDim,
+              textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(18.dp))
+            SwissPrimaryButton(
+              label = "CLEAR FILTER",
+              onClick = { searchQuery = "" },
+            )
+          }
         }
       }
     } else {
-      LazyColumn(
-        modifier = Modifier.weight(1f),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        itemsIndexed(filteredIndexed, key = { _, pair -> "${pair.first}_${pair.second.path}" }) { _, (origIdx, entry) ->
-          val isCur = isViewingPlaying && state.currentIndex == origIdx
-          var rowMenuOpen by remember { mutableStateOf(false) }
+      itemsIndexed(filteredIndexed, key = { _, pair -> "${pair.first}_${pair.second.path}" }) { _, (origIdx, entry) ->
+        val isCur = isViewingPlaying && state.currentIndex == origIdx
+        var rowMenuOpen by remember { mutableStateOf(false) }
 
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .heightIn(min = 58.dp)
-              .clip(RoundedCornerShape(8.dp))
-              .background(if (isCur) SurfaceAlt else Surface)
-              .border(1.dp, if (isCur) Signal else Rule, RoundedCornerShape(8.dp))
-              .clickable(enabled = !reorderMode) { onPlayTrack(activeId, origIdx) }
-              .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 68.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isCur) SurfaceAlt else Surface)
+            .border(1.dp, if (isCur) Signal else Rule, RoundedCornerShape(12.dp))
+            .clickable(enabled = !reorderMode) { onPlayTrack(activeId, origIdx) }
+            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier.widthIn(min = 30.dp),
           ) {
-            Box(
-              contentAlignment = Alignment.CenterStart,
-              modifier = Modifier.widthIn(min = 28.dp),
-            ) {
-              if (isCur && state.isPlaying) {
-                Icon(
-                  imageVector = SonoraIconPlay,
-                  contentDescription = "Playing",
-                  tint = Signal,
-                  modifier = Modifier.size(16.dp),
-                )
-              } else {
-                Text(
-                  text = String.format("%02d", origIdx + 1),
-                  style = MaterialTheme.typography.labelSmall,
-                  fontWeight = FontWeight.Bold,
-                  color = if (isCur) Ink else InkMute,
-                )
-              }
-            }
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = entry.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
-                color = if (isCur) Ink else InkDim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Spacer(Modifier.height(2.dp))
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                if (entry.artist.isNotBlank()) {
-                  Text(
-                    text = entry.artist,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = CleanSans,
-                    fontWeight = FontWeight.Normal,
-                    color = InkMute,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                  )
-                  Spacer(Modifier.width(8.dp))
-                }
-                val badgeCol = when {
-                  entry.isDsd -> Brass
-                  entry.isHires -> Mint
-                  else -> InkMute
-                }
-                Text(
-                  text = entry.specCode(),
-                  style = MaterialTheme.typography.labelSmall,
-                  color = badgeCol,
-                  maxLines = 1,
-                )
-              }
-            }
-
-            if (reorderMode) {
-              val canMoveUp = origIdx > 0
-              val canMoveDown = origIdx + 1 < activeTracks.size
-              Spacer(Modifier.width(4.dp))
-              AtelierIconButton(
-                icon = SonoraIconArrowUp,
-                contentDescription = "Move ${entry.title} up",
-                onClick = { onMoveTrack(origIdx, origIdx - 1) },
-                enabled = canMoveUp,
-                tint = Ink,
-                containerColor = if (canMoveUp) SurfaceAlt else Ground,
-                borderColor = if (canMoveUp) RuleStrong else Rule,
-                iconSize = 18,
-              )
-              Spacer(Modifier.width(4.dp))
-              AtelierIconButton(
-                icon = SonoraIconArrowDown,
-                contentDescription = "Move ${entry.title} down",
-                onClick = { onMoveTrack(origIdx, origIdx + 1) },
-                enabled = canMoveDown,
-                tint = Ink,
-                containerColor = if (canMoveDown) SurfaceAlt else Ground,
-                borderColor = if (canMoveDown) RuleStrong else Rule,
-                iconSize = 18,
+            if (isCur && state.isPlaying) {
+              Icon(
+                imageVector = SonoraIconPlay,
+                contentDescription = "Playing",
+                tint = Signal,
+                modifier = Modifier.size(16.dp),
               )
             } else {
-              Spacer(Modifier.width(4.dp))
-              val queuedPos = state.upNext.indexOfFirst { it.path == entry.path }
-              if (queuedPos >= 0) {
-                TrackQueueBadge(
-                  label = "#${queuedPos + 1}",
-                  contentDescription = "Queued #${queuedPos + 1}, tap to move ${entry.title} to Play Next",
-                  fillColor = Well,
-                  borderColor = Signal,
-                  textColor = Signal,
-                  onClick = { onQueuePlayNext(activeId, origIdx) },
-                )
-              } else if (!isCur) {
-                TrackQueueBadge(
-                  label = "NEXT",
-                  contentDescription = "Play ${entry.title} next",
-                  fillColor = SurfaceAlt,
-                  borderColor = RuleStrong,
-                  textColor = InkDim,
-                  onClick = { onQueuePlayNext(activeId, origIdx) },
+              Text(
+                text = String.format("%02d", origIdx + 1),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (isCur) Ink else InkMute,
+              )
+            }
+          }
+          Spacer(Modifier.width(4.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = entry.title,
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
+              color = if (isCur) Ink else InkDim,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              if (entry.artist.isNotBlank()) {
+                Text(
+                  text = entry.artist,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = InkMute,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f, fill = false),
                 )
               }
+              val badgeCol = when {
+                entry.isDsd -> Brass
+                entry.isHires -> Mint
+                else -> InkMute
+              }
+              Text(
+                text = entry.specCode(),
+                style = MaterialTheme.typography.labelSmall,
+                color = badgeCol,
+                maxLines = 1,
+                softWrap = false,
+              )
               if (entry.duration > 0.0) {
-                Spacer(Modifier.width(6.dp))
                 Text(
                   text = formatTime(entry.duration),
                   style = MaterialTheme.typography.labelSmall,
                   color = InkMute,
-                  textAlign = TextAlign.End,
                   maxLines = 1,
                   softWrap = false,
-                  modifier = Modifier.widthIn(min = 44.dp),
                 )
               }
-              Box {
-                AtelierIconButton(
-                  icon = SonoraIconMore,
-                  contentDescription = "More actions for ${entry.title}",
-                  onClick = { rowMenuOpen = true },
-                  tint = InkDim,
-                  borderColor = null,
-                  iconSize = 20,
+            }
+          }
+
+          if (reorderMode) {
+            val canMoveUp = origIdx > 0
+            val canMoveDown = origIdx + 1 < activeTracks.size
+            Spacer(Modifier.width(6.dp))
+            AtelierIconButton(
+              icon = SonoraIconArrowUp,
+              contentDescription = "Move ${entry.title} up",
+              onClick = { onMoveTrack(origIdx, origIdx - 1) },
+              enabled = canMoveUp,
+              tint = Ink,
+              containerColor = if (canMoveUp) SurfaceAlt else Ground,
+              borderColor = if (canMoveUp) RuleStrong else Rule,
+              iconSize = 18,
+            )
+            Spacer(Modifier.width(6.dp))
+            AtelierIconButton(
+              icon = SonoraIconArrowDown,
+              contentDescription = "Move ${entry.title} down",
+              onClick = { onMoveTrack(origIdx, origIdx + 1) },
+              enabled = canMoveDown,
+              tint = Ink,
+              containerColor = if (canMoveDown) SurfaceAlt else Ground,
+              borderColor = if (canMoveDown) RuleStrong else Rule,
+              iconSize = 18,
+            )
+          } else {
+            Spacer(Modifier.width(8.dp))
+            val queuedPos = state.upNext.indexOfFirst { it.path == entry.path }
+            if (queuedPos >= 0) {
+              TrackQueueBadge(
+                label = "#${queuedPos + 1}",
+                contentDescription = "Queued #${queuedPos + 1}, tap to move ${entry.title} to Play Next",
+                fillColor = Well,
+                borderColor = Signal,
+                textColor = Signal,
+                onClick = { onQueuePlayNext(activeId, origIdx) },
+              )
+            } else if (!isCur) {
+              TrackQueueBadge(
+                label = "NEXT",
+                contentDescription = "Play ${entry.title} next",
+                fillColor = Ground,
+                borderColor = RuleStrong,
+                textColor = InkDim,
+                onClick = { onQueuePlayNext(activeId, origIdx) },
+              )
+            }
+            Box {
+              AtelierIconButton(
+                icon = SonoraIconMore,
+                contentDescription = "More actions for ${entry.title}",
+                onClick = { rowMenuOpen = true },
+                tint = InkDim,
+                borderColor = null,
+                iconSize = 20,
+              )
+              DropdownMenu(
+                expanded = rowMenuOpen,
+                onDismissRequest = { rowMenuOpen = false },
+                containerColor = SurfaceAlt,
+              ) {
+                DropdownMenuItem(
+                  text = { Text("Play Now", color = Ink, style = MaterialTheme.typography.bodyMedium) },
+                  onClick = {
+                    rowMenuOpen = false
+                    onPlayTrack(activeId, origIdx)
+                  },
                 )
-                DropdownMenu(
-                  expanded = rowMenuOpen,
-                  onDismissRequest = { rowMenuOpen = false },
-                  containerColor = SurfaceAlt,
-                ) {
-                  DropdownMenuItem(
-                    text = { Text("Play Now", color = Ink, style = MaterialTheme.typography.bodyMedium) },
-                    onClick = {
-                      rowMenuOpen = false
-                      onPlayTrack(activeId, origIdx)
-                    },
-                  )
-                  DropdownMenuItem(
-                    text = {
-                      Text(
-                        "Play Next",
-                        color = Signal,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                      )
-                    },
-                    onClick = {
-                      rowMenuOpen = false
-                      onQueuePlayNext(activeId, origIdx)
-                    },
-                  )
-                  DropdownMenuItem(
-                    text = { Text("Add to Up Next Queue", color = Ink, style = MaterialTheme.typography.bodyMedium) },
-                    onClick = {
-                      rowMenuOpen = false
-                      onQueueAddUpNext(activeId, origIdx)
-                    },
-                  )
-                  HorizontalDivider(color = Rule)
-                  DropdownMenuItem(
-                    text = { Text("Add to Playlist…", color = Brass, style = MaterialTheme.typography.bodyMedium) },
-                    onClick = {
-                      rowMenuOpen = false
-                      addTrackDialogIdx = origIdx
-                    },
-                  )
-                  DropdownMenuItem(
-                    text = { Text("+ New Playlist with Track", color = Signal, style = MaterialTheme.typography.bodyMedium) },
-                    onClick = {
-                      rowMenuOpen = false
-                      createSeedTrackIdx = origIdx
-                      showCreateDialog = true
-                    },
-                  )
-                  if (origIdx > 0) {
-                    DropdownMenuItem(
-                      text = { Text("Move Up", color = InkDim, style = MaterialTheme.typography.bodyMedium) },
-                      onClick = {
-                        rowMenuOpen = false
-                        onMoveTrack(origIdx, origIdx - 1)
-                      },
+                DropdownMenuItem(
+                  text = {
+                    Text(
+                      "Play Next",
+                      color = Signal,
+                      style = MaterialTheme.typography.bodyMedium,
+                      fontWeight = FontWeight.SemiBold,
                     )
-                  }
-                  if (origIdx + 1 < activeTracks.size) {
-                    DropdownMenuItem(
-                      text = { Text("Move Down", color = InkDim, style = MaterialTheme.typography.bodyMedium) },
-                      onClick = {
-                        rowMenuOpen = false
-                        onMoveTrack(origIdx, origIdx + 1)
-                      },
-                    )
-                  }
-                  HorizontalDivider(color = Rule)
+                  },
+                  onClick = {
+                    rowMenuOpen = false
+                    onQueuePlayNext(activeId, origIdx)
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Add to Up Next Queue", color = Ink, style = MaterialTheme.typography.bodyMedium) },
+                  onClick = {
+                    rowMenuOpen = false
+                    onQueueAddUpNext(activeId, origIdx)
+                  },
+                )
+                HorizontalDivider(color = Rule)
+                DropdownMenuItem(
+                  text = { Text("Add to Playlist…", color = Brass, style = MaterialTheme.typography.bodyMedium) },
+                  onClick = {
+                    rowMenuOpen = false
+                    addTrackDialogIdx = origIdx
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("+ New Playlist with Track", color = Signal, style = MaterialTheme.typography.bodyMedium) },
+                  onClick = {
+                    rowMenuOpen = false
+                    createSeedTrackIdx = origIdx
+                    showCreateDialog = true
+                  },
+                )
+                if (origIdx > 0) {
                   DropdownMenuItem(
-                    text = { Text("Remove from Playlist", color = Alert, style = MaterialTheme.typography.bodyMedium) },
+                    text = { Text("Move Up", color = InkDim, style = MaterialTheme.typography.bodyMedium) },
                     onClick = {
                       rowMenuOpen = false
-                      onRemoveTrack(origIdx)
+                      onMoveTrack(origIdx, origIdx - 1)
                     },
                   )
                 }
+                if (origIdx + 1 < activeTracks.size) {
+                  DropdownMenuItem(
+                    text = { Text("Move Down", color = InkDim, style = MaterialTheme.typography.bodyMedium) },
+                    onClick = {
+                      rowMenuOpen = false
+                      onMoveTrack(origIdx, origIdx + 1)
+                    },
+                  )
+                }
+                HorizontalDivider(color = Rule)
+                DropdownMenuItem(
+                  text = { Text("Remove from Playlist", color = Alert, style = MaterialTheme.typography.bodyMedium) },
+                  onClick = {
+                    rowMenuOpen = false
+                    onRemoveTrack(origIdx)
+                  },
+                )
               }
             }
           }
         }
       }
+    }
+
+    item(key = "bottom_spacer") {
+      Spacer(Modifier.height(8.dp))
     }
   }
 
@@ -710,8 +720,8 @@ fun PlaylistsScreen(
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 16.dp)
-          .padding(bottom = 24.dp)
+          .padding(horizontal = 20.dp)
+          .padding(bottom = 28.dp)
           .navigationBarsPadding(),
       ) {
         Row(
@@ -740,28 +750,28 @@ fun PlaylistsScreen(
             borderColor = null,
           )
         }
-        Spacer(Modifier.height(8.dp))
-        SwissHairline()
         Spacer(Modifier.height(10.dp))
+        SwissHairline()
+        Spacer(Modifier.height(14.dp))
         LazyColumn(
           modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = 420.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           itemsIndexed(state.upNext, key = { qi, item -> "${qi}_${item.path}" }) { qi, item ->
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .heightIn(min = 56.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .background(Ground)
-                .border(1.dp, Rule, RoundedCornerShape(8.dp))
+                .border(1.dp, Rule, RoundedCornerShape(10.dp))
                 .clickable {
                   onPlayUpNextAt(qi)
                   showUpNextSheet = false
                 }
-                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Text(
@@ -769,7 +779,7 @@ fun PlaylistsScreen(
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = Signal,
-                modifier = Modifier.widthIn(min = 32.dp),
+                modifier = Modifier.widthIn(min = 34.dp),
               )
               Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -781,11 +791,10 @@ fun PlaylistsScreen(
                   overflow = TextOverflow.Ellipsis,
                 )
                 if (item.artist.isNotBlank()) {
+                  Spacer(Modifier.height(2.dp))
                   Text(
                     text = item.artist,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = CleanSans,
-                    fontWeight = FontWeight.Normal,
+                    style = MaterialTheme.typography.bodySmall,
                     color = InkMute,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -818,7 +827,7 @@ fun PlaylistsScreen(
     }
   }
 
-  // ── Delete Playlist Confirmation Dialog (F3) ──
+  // ── Delete Playlist Confirmation Dialog ──
   if (showDeleteConfirm) {
     val plName = activePl?.name ?: "this playlist"
     SwissConfirmDialog(
@@ -865,6 +874,7 @@ fun PlaylistsScreen(
         selectedFolderUriForNew = null
       },
       containerColor = Surface,
+      shape = RoundedCornerShape(16.dp),
       title = {
         SwissKicker(
           if (createSeedTrackIdx >= 0) "NEW PLAYLIST WITH TRACK" else "CREATE NEW PLAYLIST",
@@ -874,7 +884,7 @@ fun PlaylistsScreen(
       text = {
         Column(
           modifier = Modifier.verticalScroll(rememberScrollState()),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
+          verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
           OutlinedTextField(
             value = nameBuf,
@@ -883,6 +893,7 @@ fun PlaylistsScreen(
               userEditedName = true
             },
             singleLine = true,
+            shape = RoundedCornerShape(10.dp),
             label = { Text("Playlist Name", color = InkDim) },
             colors = OutlinedTextFieldDefaults.colors(
               focusedBorderColor = Signal,
@@ -895,9 +906,9 @@ fun PlaylistsScreen(
             PlaylistSurfaceCard(
               fillColor = Ground,
               borderColor = if (pickedFolderName != null) Brass else Rule,
-              cornerRadius = 10.dp,
+              cornerRadius = 12.dp,
             ) {
-              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SwissKicker(
                   text = if (pickedFolderName != null) "FOLDER SELECTED" else "IMPORT FROM FOLDER",
                   color = if (pickedFolderName != null) Brass else InkMute,
@@ -909,7 +920,7 @@ fun PlaylistsScreen(
                   maxLines = 2,
                   overflow = TextOverflow.Ellipsis,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                   if (pickedFolderName != null) {
                     SwissGhostButton("CLEAR", onClick = { selectedFolderUriForNew = null })
                   }
@@ -927,7 +938,7 @@ fun PlaylistsScreen(
               modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .clickable { copyCurrent = !copyCurrent }
                 .semantics(mergeDescendants = true) {
                   role = Role.Checkbox
@@ -978,12 +989,14 @@ fun PlaylistsScreen(
     AlertDialog(
       onDismissRequest = { showRenameDialog = false },
       containerColor = Surface,
+      shape = RoundedCornerShape(16.dp),
       title = { SwissKicker("RENAME PLAYLIST", color = Brass) },
       text = {
         OutlinedTextField(
           value = nameBuf,
           onValueChange = { nameBuf = it },
           singleLine = true,
+          shape = RoundedCornerShape(10.dp),
           label = { Text("New Name", color = InkDim) },
           colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = Signal,
@@ -1005,32 +1018,33 @@ fun PlaylistsScreen(
     )
   }
 
-  // ── Add Track to Existing Playlist Dialog (scrollable for F14) ──
+  // ── Add Track to Existing Playlist Dialog ──
   addTrackDialogIdx?.let { srcIdx ->
     AlertDialog(
       onDismissRequest = { addTrackDialogIdx = null },
       containerColor = Surface,
+      shape = RoundedCornerShape(16.dp),
       title = { SwissKicker("ADD TRACK TO PLAYLIST", color = Brass) },
       text = {
         LazyColumn(
           modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = 360.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           items(state.playlists, key = { it.id }) { pl ->
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .background(SurfaceAlt)
-                .border(1.dp, Rule, RoundedCornerShape(8.dp))
+                .border(1.dp, Rule, RoundedCornerShape(10.dp))
                 .clickable {
                   onAddTrackToPlaylist(pl.id, srcIdx)
                   addTrackDialogIdx = null
                 }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Text(
@@ -1041,7 +1055,7 @@ fun PlaylistsScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
               )
-              Spacer(Modifier.width(8.dp))
+              Spacer(Modifier.width(10.dp))
               Text(
                 text = "${pl.tracks.size}",
                 style = MaterialTheme.typography.labelSmall,
@@ -1061,7 +1075,7 @@ fun PlaylistsScreen(
 private fun PlaylistSurfaceCard(
   fillColor: Color = Surface,
   borderColor: Color = Rule,
-  cornerRadius: Dp = 12.dp,
+  cornerRadius: Dp = 16.dp,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   Column(
@@ -1070,7 +1084,7 @@ private fun PlaylistSurfaceCard(
       .clip(RoundedCornerShape(cornerRadius))
       .background(fillColor)
       .border(1.dp, borderColor, RoundedCornerShape(cornerRadius))
-      .padding(12.dp),
+      .padding(16.dp),
     content = content,
   )
 }
@@ -1085,47 +1099,49 @@ private fun StableReorderToggleChip(
   modifier: Modifier = Modifier,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
-  Surface(
-    onClick = onClick,
-    interactionSource = interactionSource,
-    shape = RoundedCornerShape(6.dp),
-    color = if (selected) SurfaceAlt else Ground,
-    border = BorderStroke(1.dp, if (selected) accent else Rule),
+  val shape = RoundedCornerShape(10.dp)
+  Box(
+    contentAlignment = Alignment.Center,
     modifier = modifier
       .heightIn(min = 48.dp)
       .atelierPressScale(enabled = true, interactionSource = interactionSource)
+      .clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        role = Role.Button,
+        onClick = onClick,
+      )
       .semantics {
         this.selected = selected
-        role = Role.Button
-      },
-  ) {
-    Box(
-      contentAlignment = Alignment.Center,
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-      reservedLabels.forEach { sample ->
-        Text(
-          text = sample,
-          style = MaterialTheme.typography.labelSmall,
-          fontWeight = FontWeight.Bold,
-          maxLines = 1,
-          softWrap = false,
-          modifier = Modifier
-            .alpha(0f)
-            .clearAndSetSemantics {},
-        )
       }
+      .padding(vertical = 4.dp)
+      .clip(shape)
+      .background(if (selected) SurfaceAlt else Ground)
+      .border(1.dp, if (selected) accent else Rule, shape)
+      .padding(horizontal = 14.dp, vertical = 8.dp),
+  ) {
+    reservedLabels.forEach { sample ->
       Text(
-        text = label,
+        text = sample,
         style = MaterialTheme.typography.labelSmall,
-        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-        color = if (selected) accent else InkDim,
-        textAlign = TextAlign.Center,
+        fontWeight = FontWeight.Bold,
         maxLines = 1,
         softWrap = false,
-        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+          .alpha(0f)
+          .clearAndSetSemantics {},
       )
     }
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+      color = if (selected) accent else InkDim,
+      textAlign = TextAlign.Center,
+      maxLines = 1,
+      softWrap = false,
+      overflow = TextOverflow.Ellipsis,
+    )
   }
 }
 
@@ -1139,49 +1155,50 @@ private fun TrackQueueBadge(
   onClick: () -> Unit,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
-  Surface(
-    onClick = onClick,
-    interactionSource = interactionSource,
-    shape = RoundedCornerShape(6.dp),
-    color = Color.Transparent,
+  val shape = RoundedCornerShape(8.dp)
+  Box(
+    contentAlignment = Alignment.Center,
     modifier = Modifier
-      .sizeIn(minWidth = 56.dp, minHeight = 48.dp)
+      .sizeIn(minWidth = 52.dp, minHeight = 48.dp)
       .atelierPressScale(enabled = true, interactionSource = interactionSource)
+      .clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        role = Role.Button,
+        onClick = onClick,
+      )
       .semantics(mergeDescendants = true) {
         this.contentDescription = contentDescription
-        role = Role.Button
       },
   ) {
-    Box(contentAlignment = Alignment.Center) {
-      Box(
-        contentAlignment = Alignment.Center,
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = Modifier
+        .widthIn(min = 50.dp)
+        .clip(shape)
+        .background(fillColor)
+        .border(1.dp, borderColor, shape)
+        .padding(horizontal = 8.dp, vertical = 5.dp),
+    ) {
+      Text(
+        text = "NEXT",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        softWrap = false,
         modifier = Modifier
-          .widthIn(min = 56.dp)
-          .clip(RoundedCornerShape(6.dp))
-          .background(fillColor)
-          .border(1.dp, borderColor, RoundedCornerShape(6.dp))
-          .padding(horizontal = 8.dp, vertical = 4.dp),
-      ) {
-        Text(
-          text = "NEXT",
-          style = MaterialTheme.typography.labelSmall,
-          fontWeight = FontWeight.Bold,
-          maxLines = 1,
-          softWrap = false,
-          modifier = Modifier
-            .alpha(0f)
-            .clearAndSetSemantics {},
-        )
-        Text(
-          text = label,
-          style = MaterialTheme.typography.labelSmall,
-          fontWeight = FontWeight.Bold,
-          color = textColor,
-          textAlign = TextAlign.Center,
-          maxLines = 1,
-          softWrap = false,
-        )
-      }
+          .alpha(0f)
+          .clearAndSetSemantics {},
+      )
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Bold,
+        color = textColor,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        softWrap = false,
+      )
     }
   }
 }

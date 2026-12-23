@@ -70,10 +70,10 @@ fun SoftwareUpdatesDialog(
       modifier = Modifier
         .fillMaxWidth(0.92f)
         .heightIn(max = 640.dp)
-        .clip(RoundedCornerShape(8.dp))
+        .clip(RoundedCornerShape(16.dp))
         .background(Surface)
-        .border(1.dp, RuleStrong, RoundedCornerShape(8.dp))
-        .padding(16.dp),
+        .border(1.dp, RuleStrong, RoundedCornerShape(16.dp))
+        .padding(20.dp),
     ) {
       // Fixed Header
       Row(
@@ -364,11 +364,11 @@ fun PatchNotesDialog(
     Column(
       modifier = Modifier
         .fillMaxWidth(0.92f)
-        .fillMaxHeight(0.78f)
-        .clip(RoundedCornerShape(8.dp))
+        .fillMaxHeight(0.80f)
+        .clip(RoundedCornerShape(16.dp))
         .background(Surface)
-        .border(1.dp, RuleStrong, RoundedCornerShape(8.dp))
-        .padding(16.dp),
+        .border(1.dp, RuleStrong, RoundedCornerShape(16.dp))
+        .padding(20.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),

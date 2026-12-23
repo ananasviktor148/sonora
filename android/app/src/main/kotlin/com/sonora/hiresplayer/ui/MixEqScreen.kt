@@ -125,8 +125,8 @@ fun MixEqScreen(
     modifier = Modifier
       .fillMaxSize()
       .verticalScroll(scroll)
-      .padding(horizontal = 16.dp, vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(14.dp),
+      .padding(horizontal = 20.dp, vertical = 16.dp),
+    verticalArrangement = Arrangement.spacedBy(20.dp),
   ) {
     SwissSegmentedBar(
       options = listOf("MIXER & UPMIX", "10-BAND EQ"),
@@ -220,13 +220,13 @@ fun MixEqScreen(
           style = MaterialTheme.typography.bodyMedium,
           color = InkDim,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(16.dp))
 
         SwissKicker("UPMIX TARGET")
         Spacer(Modifier.height(8.dp))
         FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           listOf(
             "Off" to "OFF (SOURCE)",
@@ -244,13 +244,13 @@ fun MixEqScreen(
         }
 
         if (cfg.upmixMode != "Off") {
-          Spacer(Modifier.height(12.dp))
+          Spacer(Modifier.height(18.dp))
 
           SwissKicker("UPMIX STYLE")
           Spacer(Modifier.height(8.dp))
           FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             listOf(
               "StudioSurround" to "STUDIO SURROUND",
@@ -266,7 +266,7 @@ fun MixEqScreen(
             }
           }
 
-          Spacer(Modifier.height(12.dp))
+          Spacer(Modifier.height(18.dp))
           LabeledValueSliderRow(
             label = "CENTER WIDTH",
             valueText = String.format("%.2f", cfg.upmixCenterWidth),
@@ -276,7 +276,7 @@ fun MixEqScreen(
             hint = "Focuses vocals dead-center (0.00) or spreads them across front speakers (1.00).",
           ) { v -> onUpdateConfig { it.copy(upmixCenterWidth = v) } }
 
-          Spacer(Modifier.height(6.dp))
+          Spacer(Modifier.height(14.dp))
           LabeledSliderRow(
             label = "SURROUND LEVEL",
             value = cfg.upmixSurroundLevelDb,
@@ -286,7 +286,7 @@ fun MixEqScreen(
             hint = "Balances rear ambient channels against the main front stage.",
           ) { v -> onUpdateConfig { it.copy(upmixSurroundLevelDb = v) } }
 
-          Spacer(Modifier.height(6.dp))
+          Spacer(Modifier.height(14.dp))
           LabeledValueSliderRow(
             label = "LFE CROSSOVER",
             valueText = String.format("%.0f Hz", cfg.upmixLfeCrossoverHz),
@@ -296,7 +296,7 @@ fun MixEqScreen(
             hint = "Routes deep bass below this frequency to the subwoofer channel (.1).",
           ) { v -> onUpdateConfig { it.copy(upmixLfeCrossoverHz = v) } }
 
-          Spacer(Modifier.height(6.dp))
+          Spacer(Modifier.height(14.dp))
           LabeledValueSliderRow(
             label = "SURROUND HAAS DELAY",
             valueText = String.format("%.1f ms", cfg.upmixSurroundDelayMs),
@@ -316,8 +316,8 @@ fun MixEqScreen(
         SwissKicker("ROUTING MODE")
         Spacer(Modifier.height(8.dp))
         FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           listOf(
             "Auto" to "AUTO",
@@ -334,7 +334,7 @@ fun MixEqScreen(
           }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(16.dp))
         LabeledSliderRow(
           label = "CENTER GAIN",
           value = cfg.centerGainDb,
@@ -343,13 +343,15 @@ fun MixEqScreen(
           hint = "Adjusts vocal and dialogue presence when folding surround tracks to stereo.",
         ) { v -> onUpdateConfig { it.copy(centerGainDb = v) } }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(14.dp))
         LabeledSliderRow(
           label = "SURROUND GAIN",
           value = cfg.surroundGainDb,
           range = -12f..6f,
           suffix = " dB",
         ) { v -> onUpdateConfig { it.copy(surroundGainDb = v) } }
+
+        Spacer(Modifier.height(8.dp))
 
         Row(
           verticalAlignment = Alignment.CenterVertically,
@@ -522,157 +524,157 @@ fun MixEqScreen(
           }
         }
 
+        Spacer(Modifier.height(18.dp))
+        SwissHairline()
+        Spacer(Modifier.height(16.dp))
+
+        // Preamp Row with Tap-to-Reset Value Pill (flat inside card, no nested box clutter)
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          SwissKicker("PREAMP GAIN")
+          TapResetValuePill(
+            text = String.format("%+.1f dB", cfg.eqPreampDb),
+            isDefault = abs(cfg.eqPreampDb) < 0.05f,
+            accent = Brass,
+            contentDescription = "Preamp gain ${String.format("%+.1f dB", cfg.eqPreampDb)}. Tap to reset to 0 dB",
+            onReset = {
+              val updated = EqCurveSlot(0f, List(10) { i -> cfg.eqBandsDb.getOrElse(i) { 0f } }, "Custom")
+              if (activeAbSlot == "A") slotA = updated else slotB = updated
+              onUpdateConfig { it.copy(eqPreampDb = 0f, eqPresetName = "Custom") }
+            },
+          )
+        }
+        SwissSlider(
+          value = cfg.eqPreampDb,
+          onValueChange = { v ->
+            val updated = EqCurveSlot(v, List(10) { i -> cfg.eqBandsDb.getOrElse(i) { 0f } }, "Custom")
+            if (activeAbSlot == "A") slotA = updated else slotB = updated
+            onUpdateConfig { it.copy(eqPreampDb = v, eqPresetName = "Custom") }
+          },
+          valueRange = -12f..12f,
+          accent = Brass,
+          contentDescription = "Preamp gain",
+        )
+
+        Spacer(Modifier.height(14.dp))
+        SwissHairline()
+        Spacer(Modifier.height(16.dp))
+
+        // Touch-Friendly Horizontal-Scrollable Vertical Fader Bank (10 Bands)
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          SwissKicker("10-BAND VERTICAL FADERS")
+          Text(
+            text = "TAP dB TO ZERO",
+            style = MaterialTheme.typography.labelSmall,
+            color = InkMute,
+          )
+        }
         Spacer(Modifier.height(12.dp))
 
-        // Preamp Row with Tap-to-Reset Value Pill
-        SwissSubGroup(fillColor = Ground) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            SwissKicker("PREAMP GAIN")
-            TapResetValuePill(
-              text = String.format("%+.1f dB", cfg.eqPreampDb),
-              isDefault = abs(cfg.eqPreampDb) < 0.05f,
-              accent = Brass,
-              contentDescription = "Preamp gain ${String.format("%+.1f dB", cfg.eqPreampDb)}. Tap to reset to 0 dB",
-              onReset = {
-                val updated = EqCurveSlot(0f, List(10) { i -> cfg.eqBandsDb.getOrElse(i) { 0f } }, "Custom")
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(vertical = 4.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          for (i in 0 until 10) {
+            val valDb = cfg.eqBandsDb.getOrElse(i) { 0f }
+            VerticalEqBandFader(
+              shortLabel = EQ_SHORT_LABELS[i],
+              bandName = EQ_BAND_NAMES[i],
+              valueDb = valDb,
+              eqEnabled = cfg.eqEnabled,
+              onValueChange = { newVal ->
+                val updatedBands = cfg.eqBandsDb.toMutableList().apply {
+                  while (size < 10) add(0f)
+                  this[i] = newVal
+                }
+                val updated = EqCurveSlot(cfg.eqPreampDb, updatedBands, "Custom")
                 if (activeAbSlot == "A") slotA = updated else slotB = updated
-                onUpdateConfig { it.copy(eqPreampDb = 0f, eqPresetName = "Custom") }
+                onUpdateConfig {
+                  it.copy(
+                    eqEnabled = true,
+                    eqBandsDb = updatedBands,
+                    eqPresetName = "Custom",
+                  )
+                }
+              },
+              onResetZero = {
+                val updatedBands = cfg.eqBandsDb.toMutableList().apply {
+                  while (size < 10) add(0f)
+                  this[i] = 0f
+                }
+                val updated = EqCurveSlot(cfg.eqPreampDb, updatedBands, "Custom")
+                if (activeAbSlot == "A") slotA = updated else slotB = updated
+                onUpdateConfig {
+                  it.copy(
+                    eqEnabled = true,
+                    eqBandsDb = updatedBands,
+                    eqPresetName = "Custom",
+                  )
+                }
               },
             )
           }
-          SwissSlider(
-            value = cfg.eqPreampDb,
-            onValueChange = { v ->
-              val updated = EqCurveSlot(v, List(10) { i -> cfg.eqBandsDb.getOrElse(i) { 0f } }, "Custom")
-              if (activeAbSlot == "A") slotA = updated else slotB = updated
-              onUpdateConfig { it.copy(eqPreampDb = v, eqPresetName = "Custom") }
-            },
-            valueRange = -12f..12f,
+        }
+
+        Spacer(Modifier.height(16.dp))
+        SwissHairline()
+        Spacer(Modifier.height(16.dp))
+
+        // Peace Stereo Effects: Tap-to-Center L/R Balance, Swap L/R, Mono Sum
+        val balText = when {
+          cfg.eqBalance < -0.02f -> String.format("L %.0f%%", -cfg.eqBalance * 100f)
+          cfg.eqBalance > 0.02f -> String.format("R %.0f%%", cfg.eqBalance * 100f)
+          else -> "CENTER"
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          SwissKicker("L / R BALANCE")
+          TapResetValuePill(
+            text = balText,
+            isDefault = abs(cfg.eqBalance) <= 0.02f,
             accent = Brass,
-            contentDescription = "Preamp gain",
+            contentDescription = "Stereo balance $balText. Tap to center",
+            onReset = { onUpdateConfig { it.copy(eqEnabled = true, eqBalance = 0f) } },
           )
+        }
+        SwissSlider(
+          value = cfg.eqBalance,
+          onValueChange = { v -> onUpdateConfig { it.copy(eqEnabled = true, eqBalance = v) } },
+          valueRange = -1f..1f,
+          accent = Brass,
+          contentDescription = "Left right stereo balance",
+        )
 
-          Spacer(Modifier.height(6.dp))
-          SwissHairline()
-          Spacer(Modifier.height(10.dp))
-
-          // Touch-Friendly Horizontal-Scrollable Vertical Fader Bank (10 Bands)
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            SwissKicker("10-BAND VERTICAL FADERS")
-            Text(
-              text = "TAP dB TO ZERO",
-              style = MaterialTheme.typography.labelSmall,
-              color = InkMute,
-            )
-          }
-          Spacer(Modifier.height(8.dp))
-
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .horizontalScroll(rememberScrollState())
-              .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            for (i in 0 until 10) {
-              val valDb = cfg.eqBandsDb.getOrElse(i) { 0f }
-              VerticalEqBandFader(
-                shortLabel = EQ_SHORT_LABELS[i],
-                bandName = EQ_BAND_NAMES[i],
-                valueDb = valDb,
-                eqEnabled = cfg.eqEnabled,
-                onValueChange = { newVal ->
-                  val updatedBands = cfg.eqBandsDb.toMutableList().apply {
-                    while (size < 10) add(0f)
-                    this[i] = newVal
-                  }
-                  val updated = EqCurveSlot(cfg.eqPreampDb, updatedBands, "Custom")
-                  if (activeAbSlot == "A") slotA = updated else slotB = updated
-                  onUpdateConfig {
-                    it.copy(
-                      eqEnabled = true,
-                      eqBandsDb = updatedBands,
-                      eqPresetName = "Custom",
-                    )
-                  }
-                },
-                onResetZero = {
-                  val updatedBands = cfg.eqBandsDb.toMutableList().apply {
-                    while (size < 10) add(0f)
-                    this[i] = 0f
-                  }
-                  val updated = EqCurveSlot(cfg.eqPreampDb, updatedBands, "Custom")
-                  if (activeAbSlot == "A") slotA = updated else slotB = updated
-                  onUpdateConfig {
-                    it.copy(
-                      eqEnabled = true,
-                      eqBandsDb = updatedBands,
-                      eqPresetName = "Custom",
-                    )
-                  }
-                },
-              )
-            }
-          }
-
-          Spacer(Modifier.height(10.dp))
-          SwissHairline()
-          Spacer(Modifier.height(10.dp))
-
-          // Peace Stereo Effects: Tap-to-Center L/R Balance, Swap L/R, Mono Sum
-          val balText = when {
-            cfg.eqBalance < -0.02f -> String.format("L %.0f%%", -cfg.eqBalance * 100f)
-            cfg.eqBalance > 0.02f -> String.format("R %.0f%%", cfg.eqBalance * 100f)
-            else -> "CENTER"
-          }
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            SwissKicker("L / R BALANCE")
-            TapResetValuePill(
-              text = balText,
-              isDefault = abs(cfg.eqBalance) <= 0.02f,
-              accent = Brass,
-              contentDescription = "Stereo balance $balText. Tap to center",
-              onReset = { onUpdateConfig { it.copy(eqEnabled = true, eqBalance = 0f) } },
-            )
-          }
-          SwissSlider(
-            value = cfg.eqBalance,
-            onValueChange = { v -> onUpdateConfig { it.copy(eqEnabled = true, eqBalance = v) } },
-            valueRange = -1f..1f,
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          SwissToggleChip(
+            label = "SWAP L/R",
+            selected = cfg.eqSwapLr,
+            accent = Signal,
+            onClick = { onUpdateConfig { it.copy(eqEnabled = true, eqSwapLr = !it.eqSwapLr) } },
+          )
+          SwissToggleChip(
+            label = "MONO SUM",
+            selected = cfg.eqMono,
             accent = Brass,
-            contentDescription = "Left right stereo balance",
+            onClick = { onUpdateConfig { it.copy(eqEnabled = true, eqMono = !it.eqMono) } },
           )
-
-          Spacer(Modifier.height(6.dp))
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            SwissToggleChip(
-              label = "SWAP L/R",
-              selected = cfg.eqSwapLr,
-              accent = Signal,
-              onClick = { onUpdateConfig { it.copy(eqEnabled = true, eqSwapLr = !it.eqSwapLr) } },
-            )
-            SwissToggleChip(
-              label = "MONO SUM",
-              selected = cfg.eqMono,
-              accent = Brass,
-              onClick = { onUpdateConfig { it.copy(eqEnabled = true, eqMono = !it.eqMono) } },
-            )
-          }
         }
       }
     }
@@ -759,10 +761,10 @@ private fun EqResponseCurveCanvas(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(8.dp))
+      .clip(RoundedCornerShape(12.dp))
       .background(Well)
-      .border(1.dp, Rule, RoundedCornerShape(8.dp))
-      .padding(horizontal = 12.dp, vertical = 10.dp)
+      .border(1.dp, Rule, RoundedCornerShape(12.dp))
+      .padding(horizontal = 14.dp, vertical = 12.dp)
       .semantics(mergeDescendants = true) {
         contentDescription = "Equalizer frequency response curve, $statusText"
       },
@@ -792,7 +794,7 @@ private fun EqResponseCurveCanvas(
     Canvas(
       modifier = Modifier
         .fillMaxWidth()
-        .height(112.dp),
+        .height(128.dp),
     ) {
       val padTop = 8.dp.toPx()
       val padBot = 8.dp.toPx()
@@ -894,11 +896,17 @@ private fun VerticalEqBandFader(
   Column(
     horizontalAlignment = Alignment.CenterHorizontally,
     modifier = Modifier
-      .width(56.dp)
-      .clip(RoundedCornerShape(8.dp))
+      .width(62.dp)
+      .clip(RoundedCornerShape(10.dp))
       .background(Well)
-      .border(1.dp, if (isNonZero && eqEnabled) RuleStrong else Rule, RoundedCornerShape(8.dp))
-      .padding(vertical = 4.dp),
+      .then(
+        if (isNonZero && eqEnabled) {
+          Modifier.border(1.dp, RuleStrong, RoundedCornerShape(10.dp))
+        } else {
+          Modifier
+        },
+      )
+      .padding(vertical = 6.dp),
   ) {
     // Tappable dB Value Readout -> Resets band to 0.0 dB (48 dp touch height)
     Box(
@@ -929,8 +937,8 @@ private fun VerticalEqBandFader(
     // Tactile Vertical Fader Rail (consumes vertical drag cleanly so parent scroll doesn't steal it)
     Box(
       modifier = Modifier
-        .width(52.dp)
-        .height(164.dp)
+        .width(56.dp)
+        .height(176.dp)
         .semantics {
           contentDescription = "$bandName equalizer fader"
           stateDescription = String.format("%+.1f dB", shownDb)

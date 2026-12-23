@@ -5,7 +5,7 @@
 **Studio-Grade Hi-Res Audio Player for Windows & Android**
 
 [![Rust](https://img.shields.io/badge/Built%20in-Rust%202021-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/Release-v1.2.3-E45224?style=flat-square)](https://github.com/ananasviktor148/sonora/releases)
+[![Version](https://img.shields.io/badge/Release-v1.2.4-E45224?style=flat-square)](https://github.com/ananasviktor148/sonora/releases)
 [![Windows](https://img.shields.io/badge/Windows-x64%20Native-0078D6?style=flat-square&logo=windows)](https://github.com/ananasviktor148/sonora/releases)
 [![Android](https://img.shields.io/badge/Android-ARM64%20API%2026%2B-3DDC84?style=flat-square&logo=android)](https://github.com/ananasviktor148/sonora/releases)
 [![DSD](https://img.shields.io/badge/DSD-DSD64%20%E2%80%93%20DSD512%20%2B%20DoP%20v1.1-E85D04?style=flat-square)](#native-dsd-engine--dop-v11)
@@ -208,8 +208,8 @@ Prebuilt installers are published under **[GitHub Releases](https://github.com/a
 
 | Platform | Artifact | Notes |
 |---|---|---|
-| **Windows (x64)** | `Sonora-Setup-1.2.3-x64.exe` | Inno Setup 6 installer with Atelier R1 hardware dial icon, Start Menu/Desktop shortcuts, optional Hi-Res file associations, and silent auto-update relaunch |
-| **Android (`arm64-v8a`)** | `Sonora-1.2.3-arm64.apk` | Android 8.0+ (API 26+), Atelier R1 Jetpack Compose UI + native `libsonora_core.so` engine |
+| **Windows (x64)** | `Sonora-Setup-1.2.4-x64.exe` | Inno Setup 6 installer with Atelier R1 hardware dial icon, Start Menu/Desktop shortcuts, optional Hi-Res file associations, and silent auto-update relaunch |
+| **Android (`arm64-v8a`)** | `Sonora-1.2.4-arm64.apk` | Android 8.0+ (API 26+), Atelier R1 Jetpack Compose UI + native `libsonora_core.so` engine |
 
 ---
 
@@ -224,7 +224,7 @@ To package the Windows installer with **Inno Setup 6**:
 ```bash
 iscc installer\SonoraSetup.iss
 ```
-Output: `dist/Sonora-Setup-1.2.3-x64.exe`.
+Output: `dist/Sonora-Setup-1.2.4-x64.exe`.
 
 ### Android APK (`arm64-v8a`)
 1. Install the Android ARM64 Rust target (`rustup target add aarch64-linux-android`), **JDK 17**, and the **Android SDK/NDK**.

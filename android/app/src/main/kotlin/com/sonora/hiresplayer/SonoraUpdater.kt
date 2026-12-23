@@ -73,16 +73,12 @@ object SonoraUpdater {
   const val GITHUB_RELEASES_PAGE = "https://github.com/ananasviktor148/sonora/releases"
   const val AUTO_CHECK_INTERVAL_SECS = 6L * 3600L
 
-  const val CURRENT_RELEASE_TITLE = "Sonora v1.2.3 — Atelier R1 × Material 3 Overhaul, WCAG AA Contrast & Tactile Craft"
-  const val CURRENT_RELEASE_NOTES = """## Android Highlights
-- **Atelier R1 Themed Through Material 3**: Consolidated navigation into 5 adaptive destinations (`Playing`, `Lists`, `Lyrics`, `DSP` with embedded `Plugins`, and `Mix/EQ`) using Material 3 `NavigationBar` on phones and `NavigationRail` on tablets/foldables, backed by `LocalSonoraColors` and full `MaterialTheme.typography` roles (≥11 sp legibility floor).
-- **Single-Viewport Now Playing**: Compact hero deck with a tappable `IN / DSP / OUT` patchbay row, distinct Repeat labels (`RPT OFF` / `RPT ONE` / `RPT 1` / `RPT ALL`), and a segmented `SPECTRUM | METERS | SIGNAL` instrumentation deck with standby cues.
-- **Redesigned Mix/EQ Studio**: Split into two focused sub-decks — **Mixer & Upmix** (live Channel Console paired with Surround Upmixer) and **10-Band Peace EQ** (live analytical RBJ biquad curve, persistent **A / B / A→B** compare slots, scrollable preset strip, vertical fader bank, and tap-to-center Balance).
-- **Playlists, Queue, Lyrics & Plugins Ergonomics**: Material 3 Snackbar **UNDO** for Clear/Remove actions, delete confirmations, expandable Up Next bottom sheet, dedicated Reorder mode, `BackHandler` support, inline LRC `+ STAMP` timing, contextual `?` Help sheets, and determinate SAF import progress with Cancel.
-- **Accessibility & Micro-Craft**: ≥48 dp touch targets across all controls, 22 crisp vector icons, 70 Compose `semantics` declarations, reduced-motion-safe press feedback, and tabular numerals.
-
-## Windows Desktop Highlights
-- **Windows-Honest Title Bar & WCAG AA Contrast Parity**: Native-feeling Atelier R1 Windows title bar, Light/Dark WCAG AA contrast parity with Android, playlist deletion confirmation, paused meter/FFT standby captions, and zero-jitter fixed-width numeric readouts."""
+  const val CURRENT_RELEASE_TITLE = "Sonora v1.2.4 — Spacious Mobile UI Overhaul & Breathing Room"
+  const val CURRENT_RELEASE_NOTES = """## Android Mobile UI Overhaul
+- **Open-Canvas Now Playing**: Removed the heavy outer box around the hero deck, enlarged album artwork to 228 dp, widened the transport row around a 64 dp Play/Pause dial with zero colliding borders, and gave the `IN / DSP / OUT` patchbay its own spacious card.
+- **Unified Scrolling Playlists & Roomier Track Rows**: Made Playlists a single smooth-scrolling list so headers scroll away while browsing, streamlined the playlist switcher bar, and moved track durations onto the subtitle line—giving song titles 50+ dp more room.
+- **Streamlined Lyrics Toolbar**: Replaced the multi-row button wall with a crisp 3-action bar (`UPLOAD`, `FETCH`, `EDIT`) plus a collapsible `SYNC & SIZE` panel, opening up much more height and spacing for reading lyrics.
+- **De-Cramped DSP, Plugins & Mix/EQ**: Removed nested bordered boxes inside the 10-Band EQ card, widened EQ vertical faders (62×176 dp) and spectrum/curve plots, refined buttons and chips to sleek 40–42 dp visuals inside full 48 dp touch targets, increased screen margins to 20 dp, and simplified the top bar and mini transport bar with a live progress hairline."""
 
   private const val PREFS_NAME = "sonora_updater_prefs"
   private const val KEY_AUTO_CHECK = "auto_check_enabled"
@@ -97,9 +93,9 @@ object SonoraUpdater {
   fun installedVersion(context: Context): String {
     return try {
       val info = context.packageManager.getPackageInfo(context.packageName, 0)
-      info.versionName?.trim().takeUnless { it.isNullOrEmpty() } ?: "1.2.3"
+      info.versionName?.trim().takeUnless { it.isNullOrEmpty() } ?: "1.2.4"
     } catch (_: Exception) {
-      "1.2.3"
+      "1.2.4"
     }
   }
 

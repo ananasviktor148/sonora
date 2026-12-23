@@ -1,7 +1,6 @@
 package com.sonora.hiresplayer.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,9 +14,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -54,6 +53,7 @@ fun LyricsScreen(
   onToggleAutoScroll: () -> Unit,
 ) {
   var editing by remember { mutableStateOf(false) }
+  var showTuneBar by rememberSaveable { mutableStateOf(false) }
   var originalEditText by remember { mutableStateOf("") }
   var editBuf by remember { mutableStateOf(TextFieldValue("")) }
   var showDiscardConfirm by remember { mutableStateOf(false) }
@@ -95,44 +95,65 @@ fun LyricsScreen(
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .padding(horizontal = 16.dp, vertical = 12.dp),
+      .padding(horizontal = 20.dp, vertical = 14.dp),
+    verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
-    // ── Lyrics Studio Controls Header ──
+    // ── Compact, Breathable Lyrics Toolbar ──
     LyricsSurfaceCard(fillColor = Surface, borderColor = Rule) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-      ) {
-        SwissKicker("LYRICS / TRANSCRIPT", color = Brass, modifier = Modifier.weight(1f))
-        if (lyrics != null) {
-          Text(
-            text = lyrics.source.uppercase(),
-            style = MaterialTheme.typography.labelSmall,
-            color = InkMute,
-            maxLines = 1,
-          )
-        }
-      }
-      Spacer(Modifier.height(10.dp))
-      FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          SwissKicker("LYRICS", color = Brass)
+          if (lyrics != null) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+              text = lyrics.source.uppercase(),
+              style = MaterialTheme.typography.labelSmall,
+              color = InkMute,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+        val tuneLabel = if (state.lyricsOffsetMs != 0L) {
+          String.format("SYNC %+.1fs", state.lyricsOffsetMs / 1000.0)
+        } else {
+          "SYNC & SIZE"
+        }
+        SwissToggleChip(
+          label = tuneLabel,
+          selected = showTuneBar || state.lyricsOffsetMs != 0L,
+          accent = if (state.lyricsOffsetMs != 0L) Signal else Brass,
+          onClick = { showTuneBar = !showTuneBar },
+        )
+      }
+
+      Spacer(Modifier.height(10.dp))
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
         UploadLyricsPrimaryButton(
-          label = "UPLOAD .LRC/.SRT/.TXT",
+          label = "UPLOAD",
           onClick = onUploadLyricsFile,
+          modifier = Modifier.weight(1f),
         )
         StableSecondaryButton(
-          label = if (fetchingOnline) "SEARCHING…" else "FETCH ONLINE",
-          reservedLabels = listOf("FETCH ONLINE", "SEARCHING…"),
+          label = if (fetchingOnline) "SEARCH…" else "FETCH",
+          reservedLabels = listOf("FETCH", "SEARCH…"),
           onClick = { if (!fetchingOnline) onFetchOnlineLyrics() },
           enabled = !fetchingOnline,
           accent = Brass,
-          modifier = Modifier.widthIn(min = 136.dp),
+          modifier = Modifier.weight(1f),
         )
         StableSecondaryButton(
-          label = if (editing) "CLOSE EDITOR" else "EDIT / STAMP",
-          reservedLabels = listOf("EDIT / STAMP", "CLOSE EDITOR"),
+          label = if (editing) "CLOSE" else "EDIT",
+          reservedLabels = listOf("EDIT", "CLOSE"),
           onClick = {
             if (!editing) {
               val raw = lyrics?.rawText ?: ""
@@ -143,161 +164,164 @@ fun LyricsScreen(
               requestCloseEditor()
             }
           },
-          modifier = Modifier.widthIn(min = 136.dp),
+          modifier = Modifier.weight(1f),
         )
       }
 
-      Spacer(Modifier.height(10.dp))
-      SwissHairline()
-      Spacer(Modifier.height(8.dp))
+      if (showTuneBar) {
+        Spacer(Modifier.height(12.dp))
+        SwissHairline()
+        Spacer(Modifier.height(10.dp))
 
-      // Sync Offset + Typography Size Controls (>= 48 dp touch targets, wraps cleanly at large font scale)
-      FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        FlowRow(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          SwissGhostButton(
-            label = "-0.5s",
-            onClick = { onSetOffsetMs(state.lyricsOffsetMs - 500) },
-            modifier = Modifier.widthIn(min = 56.dp),
-          )
-          Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-              .widthIn(min = 54.dp)
-              .padding(horizontal = 4.dp),
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            Text(
-              text = "-10.5s",
-              style = MaterialTheme.typography.labelMedium,
-              maxLines = 1,
-              softWrap = false,
-              modifier = Modifier
-                .alpha(0f)
-                .clearAndSetSemantics {},
+            SwissGhostButton(
+              label = "-0.5s",
+              onClick = { onSetOffsetMs(state.lyricsOffsetMs - 500) },
+              modifier = Modifier.widthIn(min = 58.dp),
             )
-            Text(
-              text = String.format("%+.1fs", state.lyricsOffsetMs / 1000.0),
-              style = MaterialTheme.typography.labelMedium,
-              color = if (state.lyricsOffsetMs != 0L) Signal else InkDim,
-              textAlign = TextAlign.Center,
-              maxLines = 1,
-              softWrap = false,
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier
+                .widthIn(min = 56.dp)
+                .padding(horizontal = 4.dp),
+            ) {
+              Text(
+                text = "-10.5s",
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                  .alpha(0f)
+                  .clearAndSetSemantics {},
+              )
+              Text(
+                text = String.format("%+.1fs", state.lyricsOffsetMs / 1000.0),
+                style = MaterialTheme.typography.labelMedium,
+                color = if (state.lyricsOffsetMs != 0L) Signal else InkDim,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+              )
+            }
+            SwissGhostButton(
+              label = "+0.5s",
+              onClick = { onSetOffsetMs(state.lyricsOffsetMs + 500) },
+              modifier = Modifier.widthIn(min = 58.dp),
             )
           }
-          SwissGhostButton(
-            label = "+0.5s",
-            onClick = { onSetOffsetMs(state.lyricsOffsetMs + 500) },
-            modifier = Modifier.widthIn(min = 56.dp),
-          )
-        }
 
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          SwissGhostButton(
-            label = "A-",
-            onClick = { onUpdateFontSize((state.config.lyricsFontSize - 2f).coerceAtLeast(12f)) },
-            modifier = Modifier.widthIn(min = 48.dp),
-          )
-          SwissGhostButton(
-            label = "A+",
-            onClick = { onUpdateFontSize((state.config.lyricsFontSize + 2f).coerceAtMost(28f)) },
-            modifier = Modifier.widthIn(min = 48.dp),
-          )
-          SwissToggleChip(
-            label = "SYNC",
-            selected = state.config.lyricsAutoScroll,
-            accent = Mint,
-            onClick = onToggleAutoScroll,
-          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            SwissGhostButton(
+              label = "A-",
+              onClick = { onUpdateFontSize((state.config.lyricsFontSize - 2f).coerceAtLeast(12f)) },
+              modifier = Modifier.widthIn(min = 48.dp),
+            )
+            SwissGhostButton(
+              label = "A+",
+              onClick = { onUpdateFontSize((state.config.lyricsFontSize + 2f).coerceAtMost(28f)) },
+              modifier = Modifier.widthIn(min = 48.dp),
+            )
+            SwissToggleChip(
+              label = "FOLLOW",
+              selected = state.config.lyricsAutoScroll,
+              accent = Mint,
+              onClick = onToggleAutoScroll,
+            )
+          }
         }
       }
     }
 
-    Spacer(Modifier.height(12.dp))
-
     if (editing) {
-      // ── Inline LRC / Lyrics Editor with Cursor-Aware Line-by-Line Timestamp Stamper ──
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        SwissSecondaryButton(
-          label = "+ STAMP [${formatLrcStamp(state.position)}]",
-          onClick = {
-            editBuf = stampCurrentLineAndAdvance(editBuf, formatLrcStamp(state.position))
-          },
-          accent = Brass,
-          modifier = Modifier.weight(1f),
-        )
-        SwissPrimaryButton(
-          label = "SAVE LYRICS",
-          onClick = {
-            onSaveLyricsText(editBuf.text)
-            originalEditText = editBuf.text
-            editing = false
-          },
-        )
-      }
-      Spacer(Modifier.height(6.dp))
-      Text(
-        text = "Tap + STAMP to insert the current timestamp at the cursor line and jump to the next line.",
-        style = MaterialTheme.typography.labelSmall,
-        fontFamily = CleanSans,
-        fontWeight = FontWeight.Normal,
-        color = InkMute,
-      )
-      Spacer(Modifier.height(8.dp))
-      OutlinedTextField(
-        value = editBuf,
-        onValueChange = { editBuf = it },
-        textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink, fontFamily = TechnicalMono),
-        shape = RoundedCornerShape(12.dp),
-        placeholder = {
-          Text(
-            "Paste lyrics or LRC lines like [00:12.50] First line…",
-            color = InkMute,
-            style = MaterialTheme.typography.bodyMedium,
-          )
-        },
-        colors = OutlinedTextFieldDefaults.colors(
-          focusedBorderColor = Signal,
-          unfocusedBorderColor = Rule,
-          focusedContainerColor = Ground,
-          unfocusedContainerColor = Ground,
-          focusedTextColor = Ink,
-          unfocusedTextColor = Ink,
-        ),
+      // ── Inline LRC / Lyrics Editor with Cursor-Aware Timestamp Stamper ──
+      Column(
         modifier = Modifier
           .fillMaxWidth()
           .weight(1f),
-      )
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          SwissSecondaryButton(
+            label = "+ STAMP [${formatLrcStamp(state.position)}]",
+            onClick = {
+              editBuf = stampCurrentLineAndAdvance(editBuf, formatLrcStamp(state.position))
+            },
+            accent = Brass,
+            modifier = Modifier.weight(1f),
+          )
+          SwissPrimaryButton(
+            label = "SAVE",
+            onClick = {
+              onSaveLyricsText(editBuf.text)
+              originalEditText = editBuf.text
+              editing = false
+            },
+          )
+        }
+        Text(
+          text = "Tap + STAMP to insert the current timestamp at the cursor line and advance to the next line.",
+          style = MaterialTheme.typography.bodySmall,
+          color = InkMute,
+        )
+        OutlinedTextField(
+          value = editBuf,
+          onValueChange = { editBuf = it },
+          textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink, fontFamily = TechnicalMono),
+          shape = RoundedCornerShape(14.dp),
+          placeholder = {
+            Text(
+              "Paste lyrics or LRC lines like [00:12.50] First line…",
+              color = InkMute,
+              style = MaterialTheme.typography.bodyMedium,
+            )
+          },
+          colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = Signal,
+            unfocusedBorderColor = Rule,
+            focusedContainerColor = Surface,
+            unfocusedContainerColor = Surface,
+            focusedTextColor = Ink,
+            unfocusedTextColor = Ink,
+          ),
+          modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f),
+        )
+      }
     } else if (lyrics == null || (!lyrics.isSynced && lyrics.plainLines.isEmpty())) {
       LyricsSurfaceCard(fillColor = Surface, borderColor = Rule) {
         Column(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 24.dp),
+            .padding(vertical = 32.dp, horizontal = 8.dp),
           horizontalAlignment = Alignment.CenterHorizontally,
         ) {
           SwissKicker("NO LYRICS LOADED", color = InkDim)
-          Spacer(Modifier.height(8.dp))
+          Spacer(Modifier.height(10.dp))
           Text(
             text = "Upload an .lrc, .srt, .vtt, or .txt lyrics file, fetch synchronized lyrics from LRCLIB, or paste and timestamp your own.",
             style = MaterialTheme.typography.bodyMedium,
             color = InkMute,
+            textAlign = TextAlign.Center,
           )
-          Spacer(Modifier.height(16.dp))
+          Spacer(Modifier.height(20.dp))
           FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             UploadLyricsPrimaryButton(
               label = "UPLOAD FILE",
@@ -309,7 +333,7 @@ fun LyricsScreen(
               onClick = { if (!fetchingOnline) onFetchOnlineLyrics() },
               enabled = !fetchingOnline,
               accent = Brass,
-              modifier = Modifier.widthIn(min = 136.dp),
+              modifier = Modifier.widthIn(min = 140.dp),
             )
           }
         }
@@ -321,11 +345,11 @@ fun LyricsScreen(
         modifier = Modifier
           .fillMaxWidth()
           .weight(1f)
-          .clip(RoundedCornerShape(12.dp))
+          .clip(RoundedCornerShape(16.dp))
           .background(Surface)
-          .border(1.dp, Rule, RoundedCornerShape(12.dp)),
-        contentPadding = PaddingValues(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+          .border(1.dp, Rule, RoundedCornerShape(16.dp)),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         itemsIndexed(lyrics.syncedLines) { idx, line ->
           val isCurrent = idx == activeLine
@@ -333,19 +357,14 @@ fun LyricsScreen(
             modifier = Modifier
               .fillMaxWidth()
               .heightIn(min = 48.dp)
-              .clip(RoundedCornerShape(8.dp))
+              .clip(RoundedCornerShape(10.dp))
               .background(if (isCurrent) SurfaceAlt else Color.Transparent)
-              .border(
-                width = 1.dp,
-                color = if (isCurrent) Signal else Color.Transparent,
-                shape = RoundedCornerShape(8.dp),
-              )
               .clickable { onSeek(line.timeSecs) }
               .semantics(mergeDescendants = true) {
                 contentDescription = "Seek to ${formatTime(line.timeSecs)}: ${line.text.ifBlank { "instrumental" }}"
                 role = Role.Button
               }
-              .padding(horizontal = 10.dp, vertical = 10.dp),
+              .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.Top,
           ) {
             Text(
@@ -359,14 +378,14 @@ fun LyricsScreen(
                 .widthIn(min = 44.dp)
                 .padding(top = 3.dp),
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(14.dp))
             Text(
               text = line.text.ifBlank { "· · ·" },
               fontFamily = if (isCurrent) EditorialSerif else CleanSans,
               fontSize = if (isCurrent) (state.config.lyricsFontSize + 2f).coerceAtMost(30f).sp else fontSp,
               fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
               color = if (isCurrent) Ink else InkDim,
-              lineHeight = (state.config.lyricsFontSize + 8f).sp,
+              lineHeight = (state.config.lyricsFontSize + 10f).sp,
             )
           }
         }
@@ -378,11 +397,11 @@ fun LyricsScreen(
         modifier = Modifier
           .fillMaxWidth()
           .weight(1f)
-          .clip(RoundedCornerShape(12.dp))
+          .clip(RoundedCornerShape(16.dp))
           .background(Surface)
-          .border(1.dp, Rule, RoundedCornerShape(12.dp)),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+          .border(1.dp, Rule, RoundedCornerShape(16.dp)),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         itemsIndexed(lyrics.plainLines) { _, line ->
           Text(
@@ -390,7 +409,7 @@ fun LyricsScreen(
             fontFamily = CleanSans,
             fontSize = fontSp,
             color = InkDim,
-            lineHeight = (state.config.lyricsFontSize + 7f).sp,
+            lineHeight = (state.config.lyricsFontSize + 9f).sp,
           )
         }
       }
@@ -421,10 +440,10 @@ private fun LyricsSurfaceCard(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(12.dp))
+      .clip(RoundedCornerShape(16.dp))
       .background(fillColor)
-      .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-      .padding(12.dp),
+      .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+      .padding(16.dp),
     content = content,
   )
 }
@@ -439,44 +458,47 @@ private fun StableSecondaryButton(
   enabled: Boolean = true,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
-  Surface(
-    onClick = onClick,
-    enabled = enabled,
-    interactionSource = interactionSource,
-    shape = RoundedCornerShape(6.dp),
-    color = SurfaceAlt,
-    border = BorderStroke(1.dp, accent ?: RuleStrong),
+  val shape = RoundedCornerShape(10.dp)
+  Box(
+    contentAlignment = Alignment.Center,
     modifier = modifier
       .heightIn(min = 48.dp)
-      .atelierPressScale(enabled = enabled, interactionSource = interactionSource),
+      .atelierPressScale(enabled = enabled, interactionSource = interactionSource)
+      .clickable(
+        enabled = enabled,
+        interactionSource = interactionSource,
+        indication = null,
+        role = Role.Button,
+        onClick = onClick,
+      )
+      .padding(vertical = 3.dp)
+      .clip(shape)
+      .background(SurfaceAlt)
+      .border(1.dp, accent ?: RuleStrong, shape)
+      .padding(horizontal = 12.dp, vertical = 10.dp),
   ) {
-    Box(
-      contentAlignment = Alignment.Center,
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-      reservedLabels.forEach { sample ->
-        Text(
-          text = sample,
-          style = MaterialTheme.typography.labelMedium,
-          fontWeight = FontWeight.SemiBold,
-          maxLines = 1,
-          softWrap = false,
-          modifier = Modifier
-            .alpha(0f)
-            .clearAndSetSemantics {},
-        )
-      }
+    reservedLabels.forEach { sample ->
       Text(
-        text = label,
+        text = sample,
         style = MaterialTheme.typography.labelMedium,
         fontWeight = FontWeight.SemiBold,
-        color = accent ?: Ink,
-        textAlign = TextAlign.Center,
         maxLines = 1,
         softWrap = false,
-        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+          .alpha(0f)
+          .clearAndSetSemantics {},
       )
     }
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelMedium,
+      fontWeight = FontWeight.SemiBold,
+      color = accent ?: Ink,
+      textAlign = TextAlign.Center,
+      maxLines = 1,
+      softWrap = false,
+      overflow = TextOverflow.Ellipsis,
+    )
   }
 }
 
@@ -487,35 +509,39 @@ private fun UploadLyricsPrimaryButton(
   modifier: Modifier = Modifier,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
-  Surface(
-    onClick = onClick,
-    interactionSource = interactionSource,
-    shape = RoundedCornerShape(6.dp),
-    color = Signal,
-    border = BorderStroke(1.dp, Signal),
+  val shape = RoundedCornerShape(10.dp)
+  Row(
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.Center,
     modifier = modifier
       .heightIn(min = 48.dp)
-      .atelierPressScale(enabled = true, interactionSource = interactionSource),
+      .atelierPressScale(enabled = true, interactionSource = interactionSource)
+      .clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        role = Role.Button,
+        onClick = onClick,
+      )
+      .padding(vertical = 3.dp)
+      .clip(shape)
+      .background(Signal)
+      .border(1.dp, Signal, shape)
+      .padding(horizontal = 14.dp, vertical = 10.dp),
   ) {
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-      modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-    ) {
-      Icon(
-        imageVector = SonoraIconArrowUp,
-        contentDescription = "Upload",
-        tint = OnSignal,
-        modifier = Modifier.size(16.dp),
-      )
-      Text(
-        text = label,
-        style = MaterialTheme.typography.labelLarge,
-        color = OnSignal,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
+    Icon(
+      imageVector = SonoraIconArrowUp,
+      contentDescription = "Upload",
+      tint = OnSignal,
+      modifier = Modifier.size(16.dp),
+    )
+    Spacer(Modifier.width(6.dp))
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelLarge,
+      color = OnSignal,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
   }
 }
 

@@ -556,10 +556,10 @@ fun SwissModuleCard(
   Column(
     modifier = modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(12.dp))
+      .clip(RoundedCornerShape(16.dp))
       .background(Surface)
-      .border(1.dp, Rule, RoundedCornerShape(12.dp))
-      .padding(16.dp),
+      .border(1.dp, Rule, RoundedCornerShape(16.dp))
+      .padding(20.dp),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
@@ -583,9 +583,9 @@ fun SwissModuleCard(
       )
       headerAction?.invoke()
     }
-    Spacer(Modifier.height(10.dp))
-    SwissHairline()
     Spacer(Modifier.height(12.dp))
+    SwissHairline()
+    Spacer(Modifier.height(16.dp))
     content()
   }
 }
@@ -593,17 +593,23 @@ fun SwissModuleCard(
 @Composable
 fun SwissSubGroup(
   modifier: Modifier = Modifier,
-  borderColor: Color = Rule,
-  fillColor: Color = SurfaceAlt,
+  borderColor: Color = Color.Transparent,
+  fillColor: Color = Ground,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   Column(
     modifier = modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(8.dp))
+      .clip(RoundedCornerShape(12.dp))
       .background(fillColor)
-      .border(1.dp, borderColor, RoundedCornerShape(8.dp))
-      .padding(12.dp),
+      .then(
+        if (borderColor != Color.Transparent) {
+          Modifier.border(1.dp, borderColor, RoundedCornerShape(12.dp))
+        } else {
+          Modifier
+        },
+      )
+      .padding(16.dp),
     content = content,
   )
 }
@@ -617,28 +623,31 @@ fun SwissPrimaryButton(
   textColor: Color = OnSignal,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
-  Surface(
-    onClick = onClick,
-    interactionSource = interactionSource,
-    shape = RoundedCornerShape(6.dp),
-    color = fillColor,
-    border = BorderStroke(1.dp, fillColor),
+  val shape = RoundedCornerShape(10.dp)
+  Box(
+    contentAlignment = Alignment.Center,
     modifier = modifier
       .heightIn(min = 48.dp)
-      .atelierPressScale(enabled = true, interactionSource = interactionSource),
-  ) {
-    Box(
-      contentAlignment = Alignment.Center,
-      modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-    ) {
-      Text(
-        text = label,
-        style = MaterialTheme.typography.labelLarge,
-        color = textColor,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+      .atelierPressScale(enabled = true, interactionSource = interactionSource)
+      .clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        role = Role.Button,
+        onClick = onClick,
       )
-    }
+      .padding(vertical = 3.dp)
+      .clip(shape)
+      .background(fillColor)
+      .border(1.dp, fillColor, shape)
+      .padding(horizontal = 16.dp, vertical = 10.dp),
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelLarge,
+      color = textColor,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
   }
 }
 
@@ -650,29 +659,32 @@ fun SwissSecondaryButton(
   accent: Color? = null,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
-  Surface(
-    onClick = onClick,
-    interactionSource = interactionSource,
-    shape = RoundedCornerShape(6.dp),
-    color = SurfaceAlt,
-    border = BorderStroke(1.dp, accent ?: RuleStrong),
+  val shape = RoundedCornerShape(10.dp)
+  Box(
+    contentAlignment = Alignment.Center,
     modifier = modifier
       .heightIn(min = 48.dp)
-      .atelierPressScale(enabled = true, interactionSource = interactionSource),
-  ) {
-    Box(
-      contentAlignment = Alignment.Center,
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-      Text(
-        text = label,
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = accent ?: Ink,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+      .atelierPressScale(enabled = true, interactionSource = interactionSource)
+      .clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        role = Role.Button,
+        onClick = onClick,
       )
-    }
+      .padding(vertical = 3.dp)
+      .clip(shape)
+      .background(SurfaceAlt)
+      .border(1.dp, accent ?: RuleStrong, shape)
+      .padding(horizontal = 16.dp, vertical = 10.dp),
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelMedium,
+      fontWeight = FontWeight.SemiBold,
+      color = accent ?: Ink,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
   }
 }
 
@@ -683,26 +695,32 @@ fun SwissGhostButton(
   modifier: Modifier = Modifier,
   accent: Color? = null,
 ) {
-  Surface(
-    onClick = onClick,
-    shape = RoundedCornerShape(6.dp),
-    color = Color.Transparent,
-    border = BorderStroke(1.dp, accent ?: Rule),
-    modifier = modifier.heightIn(min = 48.dp),
-  ) {
-    Box(
-      contentAlignment = Alignment.Center,
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-      Text(
-        text = label,
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.SemiBold,
-        color = accent ?: InkDim,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+  val interactionSource = remember { MutableInteractionSource() }
+  val shape = RoundedCornerShape(10.dp)
+  Box(
+    contentAlignment = Alignment.Center,
+    modifier = modifier
+      .heightIn(min = 48.dp)
+      .atelierPressScale(enabled = true, interactionSource = interactionSource)
+      .clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        role = Role.Button,
+        onClick = onClick,
       )
-    }
+      .padding(vertical = 4.dp)
+      .clip(shape)
+      .border(1.dp, accent ?: Rule, shape)
+      .padding(horizontal = 14.dp, vertical = 8.dp),
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      fontWeight = FontWeight.SemiBold,
+      color = accent ?: InkDim,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
   }
 }
 
@@ -714,31 +732,36 @@ fun SwissToggleChip(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  Surface(
-    onClick = onClick,
-    shape = RoundedCornerShape(6.dp),
-    color = if (selected) SurfaceAlt else Ground,
-    border = BorderStroke(1.dp, if (selected) accent else Rule),
+  val interactionSource = remember { MutableInteractionSource() }
+  val shape = RoundedCornerShape(10.dp)
+  Box(
+    contentAlignment = Alignment.Center,
     modifier = modifier
       .heightIn(min = 48.dp)
+      .atelierPressScale(enabled = true, interactionSource = interactionSource)
+      .clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        role = Role.Button,
+        onClick = onClick,
+      )
       .semantics {
         this.selected = selected
-        role = Role.Button
-      },
+      }
+      .padding(vertical = 4.dp)
+      .clip(shape)
+      .background(if (selected) SurfaceAlt else Ground)
+      .border(1.dp, if (selected) accent else Rule, shape)
+      .padding(horizontal = 14.dp, vertical = 8.dp),
   ) {
-    Box(
-      contentAlignment = Alignment.Center,
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-      Text(
-        text = label,
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-        color = if (selected) accent else InkDim,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+      color = if (selected) accent else InkDim,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
   }
 }
 
@@ -951,7 +974,7 @@ fun AtelierPlayDialButton(
     color = Signal,
     border = BorderStroke(1.dp, Signal),
     modifier = modifier
-      .size(56.dp)
+      .size(64.dp)
       .atelierPressScale(enabled = true, interactionSource = interactionSource)
       .semantics {
         contentDescription = if (isPlaying) "Pause" else "Play"
@@ -975,7 +998,7 @@ fun AtelierPlayDialButton(
         },
         label = "playPauseDialSwap",
       ) { playing ->
-        Canvas(modifier = Modifier.size(22.dp)) {
+        Canvas(modifier = Modifier.size(26.dp)) {
           if (playing) {
             val bw = size.width * 0.24f
             val bh = size.height * 0.72f
@@ -1075,13 +1098,13 @@ fun SpectrumAnalyzerCanvas(
     quiet
   }
 
-  Column(
+  Box(
     modifier = modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(8.dp))
+      .clip(RoundedCornerShape(10.dp))
       .background(Well)
-      .border(1.dp, Rule, RoundedCornerShape(8.dp))
-      .padding(horizontal = 12.dp, vertical = 10.dp)
+      .border(1.dp, Rule, RoundedCornerShape(10.dp))
+      .padding(horizontal = 14.dp, vertical = 12.dp)
       .semantics {
         contentDescription = if (isStandby) {
           "Live frequency spectrum analyzer, standby"
@@ -1090,12 +1113,13 @@ fun SpectrumAnalyzerCanvas(
         }
       },
   ) {
-    Box(
-      modifier = Modifier
-        .fillMaxWidth()
-        .height(126.dp),
-      contentAlignment = Alignment.Center,
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(144.dp),
+        contentAlignment = Alignment.Center,
+      ) {
       Canvas(modifier = Modifier.fillMaxSize()) {
         val bands = 48
         val padTop = 6.dp.toPx()
@@ -1186,7 +1210,7 @@ fun SpectrumAnalyzerCanvas(
         }
       }
     }
-    Spacer(Modifier.height(6.dp))
+    Spacer(Modifier.height(8.dp))
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
       listOf("24Hz", "100Hz", "500Hz", "2kHz", "8kHz", "20kHz").forEach { lbl ->
         Text(
@@ -1198,6 +1222,7 @@ fun SpectrumAnalyzerCanvas(
           softWrap = false,
         )
       }
+    }
     }
   }
 }
@@ -1236,10 +1261,10 @@ fun ChannelMeterBar(
     Canvas(
       modifier = Modifier
         .weight(1f)
-        .height(10.dp)
-        .clip(RoundedCornerShape(2.dp))
+        .height(12.dp)
+        .clip(RoundedCornerShape(3.dp))
         .background(Well)
-        .border(1.dp, Rule, RoundedCornerShape(2.dp)),
+        .border(1.dp, Rule, RoundedCornerShape(3.dp)),
     ) {
       if (pk > 0.001f) {
         val col = if (pk > 0.92f) colors.alert else if (pk > 0.72f) colors.signal else colors.ruleStrong
@@ -1280,7 +1305,7 @@ fun MiniChannelClickableRow(
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(vertical = 2.dp),
+      .padding(vertical = 4.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     ChannelMeterBar(
@@ -1290,7 +1315,7 @@ fun MiniChannelClickableRow(
       hold = hold,
       modifier = Modifier.weight(1f),
     )
-    Spacer(Modifier.width(4.dp))
+    Spacer(Modifier.width(8.dp))
     Box(
       contentAlignment = Alignment.Center,
       modifier = Modifier
@@ -1361,27 +1386,27 @@ fun SwissSegmentedBar(
   Row(
     modifier = modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(10.dp))
+      .clip(RoundedCornerShape(12.dp))
       .background(Ground)
-      .border(1.dp, Rule, RoundedCornerShape(10.dp))
-      .padding(4.dp),
-    horizontalArrangement = Arrangement.spacedBy(4.dp),
+      .border(1.dp, Rule, RoundedCornerShape(12.dp))
+      .padding(5.dp),
+    horizontalArrangement = Arrangement.spacedBy(6.dp),
   ) {
     options.forEachIndexed { idx, label ->
       val selected = idx == selectedIndex
       val pillFill by animateColorAsState(
-        targetValue = if (selected) SurfaceAlt else Color.Transparent,
+        targetValue = if (selected) Surface else Color.Transparent,
         animationSpec = tween(durationMillis = animDuration, easing = FastOutSlowInEasing),
         label = "segmentPillFill",
       )
       Surface(
         onClick = { onSelect(idx) },
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(8.dp),
         color = pillFill,
         border = if (selected) BorderStroke(1.dp, Signal) else null,
         modifier = Modifier
           .weight(1f)
-          .heightIn(min = 48.dp)
+          .heightIn(min = 44.dp)
           .semantics {
             this.selected = selected
             role = Role.Tab
@@ -1389,7 +1414,7 @@ fun SwissSegmentedBar(
       ) {
         Box(
           contentAlignment = Alignment.Center,
-          modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
         ) {
           Text(
             text = label,

@@ -64,7 +64,7 @@ fun DspScreen(
         ),
         selectedIndex = selectedSubTab,
         onSelect = { selectedSubTab = it },
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
       )
       Box(
         modifier = Modifier
@@ -107,8 +107,8 @@ private fun DspEngineContent(
     modifier = Modifier
       .fillMaxSize()
       .verticalScroll(scroll)
-      .padding(horizontal = 16.dp, vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(16.dp),
+      .padding(horizontal = 20.dp, vertical = 14.dp),
+    verticalArrangement = Arrangement.spacedBy(20.dp),
   ) {
     // ── 01 / Quick Audio Profiles & 64-Bit Upsampler ──
     SwissModuleCard(
@@ -130,7 +130,7 @@ private fun DspEngineContent(
         style = MaterialTheme.typography.bodyMedium,
         color = InkDim,
       )
-      Spacer(Modifier.height(12.dp))
+      Spacer(Modifier.height(16.dp))
 
       val isBitPerfect = cfg.upsampleMode == "Bypass" && cfg.autoVolMode == "Off"
       val isHiResSmooth = cfg.upsampleMode == "Factor2x" && cfg.autoVolMode == "Song"
@@ -177,7 +177,7 @@ private fun DspEngineContent(
         }
 
         if (stackVertically) {
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ProfileCard(
               title = "Bit-Perfect",
               tag = "PURIST",
@@ -242,13 +242,13 @@ private fun DspEngineContent(
         }
       }
 
-      Spacer(Modifier.height(14.dp))
+      Spacer(Modifier.height(20.dp))
 
       SwissKicker("UPSAMPLING MODE")
-      Spacer(Modifier.height(6.dp))
+      Spacer(Modifier.height(8.dp))
       FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         listOf(
           "Bypass" to "Off (Original)",
@@ -265,7 +265,7 @@ private fun DspEngineContent(
           )
         }
       }
-      Spacer(Modifier.height(6.dp))
+      Spacer(Modifier.height(8.dp))
       val upsampleHint = when (cfg.upsampleMode) {
         "Bypass" -> "Passes audio at its original sample rate with zero resampling."
         "Factor2x" -> "Doubles 44.1→88.2 kHz or 48→96 kHz to ease DAC reconstruction filtering."
@@ -275,19 +275,17 @@ private fun DspEngineContent(
       }
       Text(
         text = upsampleHint,
-        style = MaterialTheme.typography.labelSmall,
-        fontFamily = CleanSans,
-        fontWeight = FontWeight.Normal,
+        style = MaterialTheme.typography.bodySmall,
         color = InkMute,
       )
 
       if (cfg.upsampleMode == "Fixed") {
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(16.dp))
         SwissKicker("TARGET RATE")
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           listOf(
             44_100 to "44.1 kHz",
@@ -307,16 +305,16 @@ private fun DspEngineContent(
         }
       }
 
-      Spacer(Modifier.height(14.dp))
+      Spacer(Modifier.height(18.dp))
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .heightIn(min = 48.dp)
-          .clip(RoundedCornerShape(8.dp))
+          .heightIn(min = 52.dp)
+          .clip(RoundedCornerShape(10.dp))
           .background(Ground)
-          .border(1.dp, Rule, RoundedCornerShape(8.dp))
+          .border(1.dp, Rule, RoundedCornerShape(10.dp))
           .clickable { advOpen = !advOpen }
-          .padding(horizontal = 12.dp, vertical = 10.dp),
+          .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Icon(
@@ -345,12 +343,12 @@ private fun DspEngineContent(
       }
 
       if (advOpen) {
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(16.dp))
         SwissKicker("FILTER QUALITY")
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           listOf(
             "Fast" to "Fast (64-tap)",
@@ -366,21 +364,19 @@ private fun DspEngineContent(
             )
           }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
           text = "Higher tap counts steepen anti-aliasing precision at slightly higher battery usage.",
-          style = MaterialTheme.typography.labelSmall,
-          fontFamily = CleanSans,
-          fontWeight = FontWeight.Normal,
+          style = MaterialTheme.typography.bodySmall,
           color = InkMute,
         )
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(18.dp))
         SwissKicker("FILTER ROLL-OFF")
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           listOf(
             "Sharp" to "Sharp (0.95)",
@@ -395,7 +391,7 @@ private fun DspEngineContent(
             )
           }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         val rolloffHint = when (cfg.filterRolloff) {
           "Sharp" -> "Preserves maximum treble extension right up to Nyquist."
           "Balanced" -> "Balances crisp top-end detail with lower pre-ringing."
@@ -403,13 +399,11 @@ private fun DspEngineContent(
         }
         Text(
           text = rolloffHint,
-          style = MaterialTheme.typography.labelSmall,
-          fontFamily = CleanSans,
-          fontWeight = FontWeight.Normal,
+          style = MaterialTheme.typography.bodySmall,
           color = InkMute,
         )
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(18.dp))
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
@@ -501,13 +495,13 @@ private fun DspEngineContent(
         style = MaterialTheme.typography.bodyMedium,
         color = InkDim,
       )
-      Spacer(Modifier.height(12.dp))
+      Spacer(Modifier.height(16.dp))
 
       SwissKicker("PCM DECIMATION RATE")
-      Spacer(Modifier.height(6.dp))
+      Spacer(Modifier.height(8.dp))
       FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         listOf(
           "Pcm88k" to "88.2 kHz",
@@ -522,21 +516,19 @@ private fun DspEngineContent(
           )
         }
       }
-      Spacer(Modifier.height(6.dp))
+      Spacer(Modifier.height(8.dp))
       Text(
         text = "176.4 kHz gives the best detail-to-battery ratio; 352.8 kHz DXD preserves full studio bandwidth.",
-        style = MaterialTheme.typography.labelSmall,
-        fontFamily = CleanSans,
-        fontWeight = FontWeight.Normal,
+        style = MaterialTheme.typography.bodySmall,
         color = InkMute,
       )
 
-      Spacer(Modifier.height(12.dp))
+      Spacer(Modifier.height(18.dp))
       SwissKicker("ULTRASONIC LOW-PASS FILTER")
-      Spacer(Modifier.height(6.dp))
+      Spacer(Modifier.height(8.dp))
       FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         listOf(24_000, 30_000, 40_000, 50_000).forEach { hz ->
           SwissToggleChip(
@@ -547,16 +539,14 @@ private fun DspEngineContent(
           )
         }
       }
-      Spacer(Modifier.height(6.dp))
+      Spacer(Modifier.height(8.dp))
       Text(
         text = "Filters ultrasonic DSD modulation noise above the audible band (30 kHz recommended for most headphones).",
-        style = MaterialTheme.typography.labelSmall,
-        fontFamily = CleanSans,
-        fontWeight = FontWeight.Normal,
+        style = MaterialTheme.typography.bodySmall,
         color = InkMute,
       )
 
-      Spacer(Modifier.height(8.dp))
+      Spacer(Modifier.height(14.dp))
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -611,13 +601,13 @@ private fun DspEngineContent(
         style = MaterialTheme.typography.bodyMedium,
         color = InkDim,
       )
-      Spacer(Modifier.height(12.dp))
+      Spacer(Modifier.height(16.dp))
 
       SwissKicker("AUTO-LEVEL MODE")
-      Spacer(Modifier.height(6.dp))
+      Spacer(Modifier.height(8.dp))
       FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         listOf(
           Triple("Off", "Off", Ink),
@@ -632,7 +622,7 @@ private fun DspEngineContent(
           )
         }
       }
-      Spacer(Modifier.height(6.dp))
+      Spacer(Modifier.height(8.dp))
       val autoVolHint = when (cfg.autoVolMode) {
         "Song" -> "Automatically evens out quiet and loud songs across mixed playlists."
         "Album" -> "Levels albums while preserving soft-to-loud contrasts between tracks."
@@ -640,13 +630,11 @@ private fun DspEngineContent(
       }
       Text(
         text = autoVolHint,
-        style = MaterialTheme.typography.labelSmall,
-        fontFamily = CleanSans,
-        fontWeight = FontWeight.Normal,
+        style = MaterialTheme.typography.bodySmall,
         color = InkMute,
       )
 
-      Spacer(Modifier.height(12.dp))
+      Spacer(Modifier.height(18.dp))
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -761,17 +749,16 @@ private fun DspEngineContent(
         )
       }
 
-      Spacer(Modifier.height(10.dp))
+      Spacer(Modifier.height(16.dp))
 
       // Live Loudness Telemetry Readout
       val av = state.autoVolume
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .clip(RoundedCornerShape(10.dp))
+          .clip(RoundedCornerShape(12.dp))
           .background(Ground)
-          .border(1.dp, Rule, RoundedCornerShape(10.dp))
-          .padding(12.dp),
+          .padding(16.dp),
       ) {
         Row(
           modifier = Modifier
@@ -866,7 +853,7 @@ private fun TelemetryRow(
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(vertical = 3.dp),
+      .padding(vertical = 5.dp),
     verticalAlignment = Alignment.Top,
   ) {
     Text(
@@ -900,11 +887,11 @@ private fun ProfileCard(
   Surface(
     onClick = onClick,
     interactionSource = interactionSource,
-    shape = RoundedCornerShape(8.dp),
+    shape = RoundedCornerShape(12.dp),
     color = if (selected) SurfaceAlt else Ground,
     border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) accent else Rule),
     modifier = modifier
-      .heightIn(min = 68.dp)
+      .heightIn(min = 76.dp)
       .atelierPressScale(enabled = true, interactionSource = interactionSource)
       .semantics(mergeDescendants = true) {
         this.selected = selected
@@ -912,12 +899,12 @@ private fun ProfileCard(
       },
   ) {
     Column(
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+      modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         Text(
           text = title,
@@ -934,12 +921,10 @@ private fun ProfileCard(
           borderColor = if (selected) accent else RuleStrong,
         )
       }
-      Spacer(Modifier.height(4.dp))
+      Spacer(Modifier.height(6.dp))
       Text(
         text = subtitle,
-        style = MaterialTheme.typography.labelSmall,
-        fontFamily = CleanSans,
-        fontWeight = FontWeight.Normal,
+        style = MaterialTheme.typography.bodySmall,
         color = InkDim,
         maxLines = 3,
         overflow = TextOverflow.Ellipsis,

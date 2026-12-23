@@ -29,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -309,7 +310,7 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 18.dp, vertical = 8.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Box(
@@ -318,7 +319,7 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
                   .clip(RoundedCornerShape(2.dp))
                   .background(Signal),
               )
-              Spacer(Modifier.width(8.dp))
+              Spacer(Modifier.width(10.dp))
               Text(
                 text = "SONORA",
                 style = MaterialTheme.typography.titleMedium,
@@ -327,16 +328,17 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
                 maxLines = 1,
               )
 
-              Spacer(Modifier.width(10.dp))
+              Spacer(Modifier.width(12.dp))
 
               state.trackInfo?.let { info ->
-                val pill = if (info.isDsd) info.codec else "${info.format} ${formatRate(state.outputSampleRate)}"
+                val pill = if (info.isDsd) info.codec else "${info.format} · ${formatRate(state.outputSampleRate)}"
                 Box(
                   modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
+                    .weight(1f, fill = false)
+                    .clip(RoundedCornerShape(6.dp))
                     .background(Ground)
-                    .border(1.dp, Rule, RoundedCornerShape(4.dp))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .border(1.dp, Rule, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
                 ) {
                   Text(
                     text = pill,
@@ -350,12 +352,17 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
 
               Spacer(Modifier.weight(1f))
 
-              SwissPrimaryButton(
-                label = "+ FILES",
+              AtelierIconButton(
+                icon = SonoraIconAdd,
+                contentDescription = "Add audio files",
                 onClick = openAudioFiles,
+                tint = Signal,
+                containerColor = Color.Transparent,
+                borderColor = null,
+                iconSize = 22,
               )
 
-              Spacer(Modifier.width(6.dp))
+              Spacer(Modifier.width(2.dp))
 
               Box(contentAlignment = Alignment.TopEnd) {
                 AtelierIconButton(
@@ -366,13 +373,14 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
                     showOverflowSheet = true
                   },
                   tint = Ink,
-                  containerColor = SurfaceAlt,
-                  borderColor = if (hasUpdateBadge) Signal else Rule,
+                  containerColor = Color.Transparent,
+                  borderColor = null,
+                  iconSize = 22,
                 )
                 if (hasUpdateBadge) {
                   Box(
                     modifier = Modifier
-                      .padding(top = 6.dp, end = 6.dp)
+                      .padding(top = 8.dp, end = 8.dp)
                       .size(8.dp)
                       .clip(CircleShape)
                       .background(Signal),
@@ -721,56 +729,69 @@ private fun MiniTransportBar(
   onNext: () -> Unit,
 ) {
   val info = state.trackInfo ?: return
-  SwissHairline()
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .background(SurfaceAlt)
-      .clickable(onClick = onOpenNowPlaying)
-      .padding(horizontal = 12.dp, vertical = 6.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Column(modifier = Modifier.weight(1f)) {
-      Text(
-        text = info.title,
-        style = MaterialTheme.typography.titleSmall,
-        color = Ink,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+  val progress = if (state.duration > 0.0) (state.position / state.duration).toFloat().coerceIn(0f, 1f) else 0f
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(2.dp)
+        .background(Rule),
+    ) {
+      if (progress > 0f) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth(progress)
+            .fillMaxHeight()
+            .background(Signal),
+        )
+      }
+    }
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .background(SurfaceAlt)
+        .clickable(onClick = onOpenNowPlaying)
+        .padding(start = 18.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = info.title,
+          style = MaterialTheme.typography.titleSmall,
+          color = Ink,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+          text = "${info.artist.ifBlank { info.format }} · ${formatTime(state.position)} / ${formatTime(state.duration)}",
+          style = MaterialTheme.typography.labelSmall,
+          color = InkMute,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      Spacer(Modifier.width(10.dp))
+      AtelierIconButton(
+        icon = if (state.isPlaying) SonoraIconPause else SonoraIconPlay,
+        contentDescription = if (state.isPlaying) "Pause" else "Play",
+        onClick = onTogglePlayPause,
+        tint = OnSignal,
+        containerColor = Signal,
+        borderColor = null,
+        iconSize = 20,
       )
-      Text(
-        text = "${info.artist.ifBlank { info.format }} · ${formatTime(state.position)} / ${formatTime(state.duration)}",
-        style = MaterialTheme.typography.labelSmall,
-        color = InkMute,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+      Spacer(Modifier.width(4.dp))
+      AtelierIconButton(
+        icon = SonoraIconNext,
+        contentDescription = "Next track",
+        onClick = onNext,
+        tint = Ink,
+        containerColor = Color.Transparent,
+        borderColor = null,
+        iconSize = 20,
       )
     }
-    Spacer(Modifier.width(6.dp))
-    AtelierIconButton(
-      icon = SonoraIconPrev,
-      contentDescription = "Previous track",
-      onClick = onPrev,
-      tint = Ink,
-      borderColor = Rule,
-    )
-    Spacer(Modifier.width(6.dp))
-    AtelierIconButton(
-      icon = if (state.isPlaying) SonoraIconPause else SonoraIconPlay,
-      contentDescription = if (state.isPlaying) "Pause" else "Play",
-      onClick = onTogglePlayPause,
-      tint = OnSignal,
-      containerColor = Signal,
-      borderColor = Signal,
-    )
-    Spacer(Modifier.width(6.dp))
-    AtelierIconButton(
-      icon = SonoraIconNext,
-      contentDescription = "Next track",
-      onClick = onNext,
-      tint = Ink,
-      borderColor = Rule,
-    )
   }
 }
 

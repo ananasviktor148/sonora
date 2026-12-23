@@ -52,8 +52,8 @@ fun PluginsScreen(
     modifier = Modifier
       .fillMaxSize()
       .verticalScroll(rememberScrollState())
-      .padding(horizontal = 16.dp, vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
+      .padding(horizontal = 20.dp, vertical = 14.dp),
+    verticalArrangement = Arrangement.spacedBy(20.dp),
   ) {
     SwissModuleCard(
       index = "01",
@@ -74,10 +74,10 @@ fun PluginsScreen(
         style = MaterialTheme.typography.bodyMedium,
         color = InkDim,
       )
-      Spacer(Modifier.height(10.dp))
+      Spacer(Modifier.height(14.dp))
 
       FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         StatusBadge("INSTALLED · ${plugins.plugins.size}", InkDim)
@@ -91,11 +91,11 @@ fun PluginsScreen(
         )
       }
 
-      Spacer(Modifier.height(12.dp))
+      Spacer(Modifier.height(16.dp))
 
       FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         ReloadPluginsButton(onClick = onReload)
         SwissPrimaryButton("+ STUDIO PACK", onClick = onInstallStarterPack, fillColor = Signal)
@@ -111,7 +111,7 @@ fun PluginsScreen(
           color = InkDim,
         )
       } else {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
           plugins.plugins.forEachIndexed { idx, plugin ->
             PluginRackCard(
               index = idx,
@@ -253,10 +253,10 @@ private fun PluginRackCard(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(8.dp))
+      .clip(RoundedCornerShape(12.dp))
       .background(Ground)
-      .border(1.dp, borderColor, RoundedCornerShape(8.dp))
-      .padding(12.dp),
+      .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+      .padding(16.dp),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
@@ -360,10 +360,10 @@ private fun PluginRackCard(
     }
 
     if (plugin.parameters.isNotEmpty() && !isErr) {
-      Spacer(Modifier.height(10.dp))
+      Spacer(Modifier.height(14.dp))
       SwissHairline()
-      Spacer(Modifier.height(8.dp))
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Spacer(Modifier.height(12.dp))
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         plugin.parameters.forEach { param ->
           var displayVal by remember(plugin.id, param.id, param.value) { mutableFloatStateOf(param.value) }
           Row(

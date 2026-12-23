@@ -19,16 +19,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const CURRENT_RELEASE_TITLE: &str = "Sonora v1.2.3 — Atelier R1 × Material 3 Overhaul, WCAG AA Contrast & Tactile Craft";
-pub const CURRENT_RELEASE_NOTES: &str = r###"## Windows Desktop Highlights
-- **Windows-Honest Title Bar & Chrome**: Replaced decorative macOS traffic-light dots with a native-feeling Atelier R1 Windows title bar (left status LED + right vector Minimize / Maximize / Close controls) and deduplicated the DSP status indicator.
-- **WCAG AA Contrast Parity**: Tuned Light (Warm Alabaster) and Dark (Anodized Black) tokens to match Android 1:1 with zero WCAG AA contrast failures across all surfaces (Light ≥4.56:1, Dark ≥4.89:1).
-- **Library Guardrails & Tactile Polish**: Added a confirmation modal before permanently deleting playlists (preserving 8-second Undo for Clear All Tracks), added standby captions to paused FFT spectrum and channel meter wells, fixed `"Custom Rate…"` chip truncation, optically centered the Play dial triangle with tactile press feel, added a neutral 1 px inward artwork edge frame, and locked fixed widths on live timers, volume, `NO-CLIP`, `EQ`, and `BAL` controls to eliminate layout jitter.
+pub const CURRENT_RELEASE_TITLE: &str = "Sonora v1.2.4 — Spacious Mobile UI Overhaul & Breathing Room";
+pub const CURRENT_RELEASE_NOTES: &str = r###"## Android Mobile UI Overhaul
+- **Open-Canvas Now Playing**: Removed the heavy outer box around the hero deck, enlarged album artwork to 228 dp, gave the 64 dp Play/Pause dial and transport controls wide breathing room with zero colliding borders, and moved the `IN / DSP / OUT` patchbay into its own clean studio card.
+- **Unified Scrolling Playlists & Roomier Track Rows**: Converted Playlists into a single smooth-scrolling list so headers scroll away while browsing, combined the switcher and actions cleanly, and moved track durations to the subtitle metadata line—freeing 50+ dp for track titles.
+- **Streamlined Lyrics Toolbar**: Replaced the stacked multi-row button header with a single crisp 3-action bar (`UPLOAD`, `FETCH`, `EDIT`) plus a collapsible `SYNC & SIZE` bar, giving the lyrics reading surface significantly more screen height and line spacing.
+- **De-Cramped DSP, Plugins & Mix/EQ**: Eliminated triple-nested bordered boxes (flattening the 10-Band EQ controls inside its module card), widened EQ vertical faders (62×176 dp), refined chips and buttons to sleek 40–42 dp visuals with full 48 dp touch targets, increased screen margins to 20 dp, and simplified the top bar & mini transport bar with a live progress hairline.
 
-## Android Highlights
-- **Atelier R1 Themed Through Material 3**: Consolidated navigation into 5 adaptive destinations (`Playing`, `Lists`, `Lyrics`, `DSP` with embedded `Plugins`, and `Mix/EQ`) using Material 3 `NavigationBar` on phones and `NavigationRail` on tablets/foldables.
-- **Single-Viewport Now Playing & Redesigned Mix/EQ Studio**: Tappable `IN / DSP / OUT` patchbay, segmented `SPECTRUM | METERS | SIGNAL` deck, two-deck Mix/EQ with live RBJ biquad curve and persistent **A / B / A→B** compare slots.
-- **Playlists, Queue, Lyrics & Accessibility**: Material 3 Snackbar **UNDO**, expandable Up Next sheet, dedicated Reorder mode, `BackHandler` navigation, contextual `?` Help sheets, ≥48 dp touch targets, and 22 crisp vector icons.
+## Windows Desktop
+- Includes all v1.2.3 Atelier R1 WCAG AA contrast, Windows-honest title bar, and Studio Reference visual updates.
 "###;
 pub const GITHUB_REPO: &str = "ananasviktor148/sonora";
 pub const GITHUB_RELEASES_API: &str =

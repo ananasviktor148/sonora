@@ -1,6 +1,6 @@
 [package]
 name = "hires_player"
-version = "1.2.3"
+version = "1.2.4"
 edition = "2021"
 description = "Hi-Res Audio Player with DSD support, upsampling, multi-channel, and lyrics"
 
