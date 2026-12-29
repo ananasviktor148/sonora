@@ -267,6 +267,14 @@ struct PendingPlaylistDelete {
     track_count: usize,
 }
 
+#[derive(Clone)]
+struct PendingPluginConsent {
+    plugin_id: String,
+    plugin_name: String,
+    explanation: String,
+    fingerprint: String,
+}
+
 pub struct AudioPlayerApp {
     engine: AudioEngine,
     config: AppConfig,
@@ -325,6 +333,7 @@ pub struct AudioPlayerApp {
     // Safe Undo & Notifications
     cleared_playlist_undo: Option<ClearedPlaylistUndo>,
     pending_delete_playlist: Option<PendingPlaylistDelete>,
+    pending_plugin_consent: Option<PendingPluginConsent>,
     toast: Option<ToastMessage>,
 
     // Custom Plugins Host & UI State
@@ -480,6 +489,7 @@ impl AudioPlayerApp {
             focus_search_requested: false,
             cleared_playlist_undo: None,
             pending_delete_playlist: None,
+            pending_plugin_consent: None,
             toast: None,
             plugin_registry,
             plugins_snapshot: None,
@@ -1798,6 +1808,13 @@ impl AudioPlayerApp {
             return;
         }
 
+        if self.pending_plugin_consent.is_some() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.pending_plugin_consent = None;
+            }
+            return;
+        }
+
         // 4. Match in-app keyboard events against user-configured local bindings
         let typing = ctx.wants_keyboard_input();
         let mut quick_slash_search = false;
@@ -2031,6 +2048,9 @@ impl eframe::App for AudioPlayerApp {
         }
         if self.pending_delete_playlist.is_some() {
             self.render_delete_playlist_modal(ctx);
+        }
+        if self.pending_plugin_consent.is_some() {
+            self.render_plugin_consent_modal(ctx);
         }
 
         // Minimalist Swiss drop overlay (1px dashed/crisp frame, zero blur/drop shadow)
@@ -8644,11 +8664,30 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                                 .inner
                                                 .clicked()
                                             {
-                                                self.config
-                                                    .plugins
-                                                    .set_enabled(&plugin.id, !plugin.enabled);
-                                                config_changed = true;
-                                                reload_audio = true;
+                                                if plugin.enabled {
+                                                    self.config.plugins.set_enabled(&plugin.id, false);
+                                                    config_changed = true;
+                                                    reload_audio = true;
+                                                } else if plugin.requires_consent && !plugin.consent_ok
+                                                {
+                                                    self.pending_plugin_consent =
+                                                        Some(PendingPluginConsent {
+                                                            plugin_id: plugin.id.clone(),
+                                                            plugin_name: plugin.name.clone(),
+                                                            explanation: plugin
+                                                                .consent_explanation
+                                                                .clone(),
+                                                            fingerprint: plugin
+                                                                .capability_fingerprint
+                                                                .clone(),
+                                                        });
+                                                } else {
+                                                    self.config
+                                                        .plugins
+                                                        .set_enabled(&plugin.id, true);
+                                                    config_changed = true;
+                                                    reload_audio = true;
+                                                }
                                             }
                                             if idx > 0
                                                 && ghost_button(ui, "↑ UP", None)
@@ -9862,6 +9901,107 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
             }
         } else if cancel {
             self.pending_delete_playlist = None;
+        }
+    }
+
+    fn render_plugin_consent_modal(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_plugin_consent.clone() else {
+            return;
+        };
+
+        let screen = ctx.screen_rect();
+        let modal_w = (screen.width() - 48.0).clamp(360.0, 480.0);
+        let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut confirm = false;
+
+        egui::Area::new(egui::Id::new("plugin_consent_modal_scrim"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    egui::CornerRadius::ZERO,
+                    egui::Color32::from_rgba_unmultiplied(6, 6, 8, 192),
+                );
+                if resp.clicked() {
+                    cancel = true;
+                }
+            });
+
+        egui::Window::new("plugin_consent_modal")
+            .order(egui::Order::Foreground)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .min_width(modal_w)
+            .max_width(modal_w)
+            .frame(
+                egui::Frame::new()
+                    .fill(bg_card())
+                    .stroke(egui::Stroke::new(1.0_f32, border_strong()))
+                    .corner_radius(egui::CornerRadius::same(RADIUS_PANEL))
+                    .inner_margin(egui::Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new("ENABLE PLUGIN")
+                        .size(13.0)
+                        .strong()
+                        .color(text_primary()),
+                );
+                ui.add_space(SPACE_SM);
+                h_hairline(ui, border_subtle());
+                ui.add_space(SPACE_MD);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&pending.explanation)
+                            .size(12.0)
+                            .color(text_secondary()),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(SPACE_LG);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("ENABLE")
+                                        .size(10.5)
+                                        .monospace()
+                                        .strong()
+                                        .color(text_primary()),
+                                )
+                                .min_size(egui::vec2(0.0, CONTROL_H_COMPACT)),
+                            )
+                            .clicked()
+                        {
+                            confirm = true;
+                        }
+                        if ghost_button(ui, "CANCEL", None).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+
+        if confirm {
+            self.config
+                .plugins
+                .record_consent(&pending.plugin_id, &pending.fingerprint);
+            self.config.plugins.set_enabled(&pending.plugin_id, true);
+            self.config.save();
+            self.engine.send(AudioCommand::ReloadPlugins);
+            self.plugins_snapshot_dirty = true;
+            self.pending_plugin_consent = None;
+            self.show_toast(
+                format!("ENABLED PLUGIN · {}", pending.plugin_name.to_uppercase()),
+                false,
+            );
+        } else if cancel {
+            self.pending_plugin_consent = None;
         }
     }
 

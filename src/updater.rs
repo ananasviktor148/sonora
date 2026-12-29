@@ -3,9 +3,14 @@
 //! Queries GitHub Releases (`ananasviktor148/sonora`) on a background thread,
 //! compares semantic versions against `CURRENT_VERSION`, streams the Windows
 //! Inno Setup installer to `%APPDATA%\HiResAudioPlayer\updates\` with live
-//! progress, verifies trusted GitHub HTTPS origins & PE headers, and launches
-//! a silent in-place upgrade that automatically restarts Sonora.
+//! progress, verifies trusted GitHub HTTPS origins, SHA-256 digests, minisign
+//! signatures, and PE headers, and launches a silent in-place upgrade that
+//! automatically restarts Sonora.
 
+use crate::update_trust::{
+    sidecar_path, verify_staged_update_artifact, verify_update_artifact_with_embedded_key,
+    MAX_SIDECAR_BYTES,
+};
 use serde::Deserialize;
 use std::cmp::Ordering;
 #[cfg(not(target_os = "android"))]
@@ -19,7 +24,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const CURRENT_RELEASE_TITLE: &str = "Sonora v1.2.4 — Spacious Mobile UI Overhaul & Breathing Room";
+pub const CURRENT_RELEASE_TITLE: &str =
+    "Sonora v1.2.4 — Spacious Mobile UI Overhaul & Breathing Room";
 pub const CURRENT_RELEASE_NOTES: &str = r###"## Android Mobile UI Overhaul
 - **Open-Canvas Now Playing**: Removed the heavy outer box around the hero deck, enlarged album artwork to 228 dp, gave the 64 dp Play/Pause dial and transport controls wide breathing room with zero colliding borders, and moved the `IN / DSP / OUT` patchbay into its own clean studio card.
 - **Unified Scrolling Playlists & Roomier Track Rows**: Converted Playlists into a single smooth-scrolling list so headers scroll away while browsing, combined the switcher and actions cleanly, and moved track durations to the subtitle metadata line—freeing 50+ dp for track titles.
@@ -184,6 +190,21 @@ pub struct ReleaseInfo {
     pub download_url: Option<String>,
     /// Expected installer size in bytes.
     pub asset_size: Option<u64>,
+    /// Direct HTTPS download URL for the published SHA-256 sidecar (`<asset>.sha256`).
+    pub sha256_url: Option<String>,
+    /// Direct HTTPS download URL for the detached minisign signature (`<asset>.minisig`).
+    pub minisig_url: Option<String>,
+}
+
+fn find_sidecar_asset<'a>(
+    assets: &'a [GitHubAssetApi],
+    asset_name: &str,
+    suffix: &str,
+) -> Option<&'a GitHubAssetApi> {
+    let want = format!("{}{}", asset_name, suffix);
+    assets.iter().find(|a| {
+        a.name.eq_ignore_ascii_case(&want) && is_trusted_download_url(&a.browser_download_url)
+    })
 }
 
 /// Parse GitHub `/releases/latest` JSON and select the best desktop installer asset.
@@ -252,6 +273,14 @@ pub fn parse_github_release_json(json_str: &str) -> Result<ReleaseInfo, String> 
         asset_name: preferred_asset.map(|a| a.name.clone()),
         download_url: preferred_asset.map(|a| a.browser_download_url.clone()),
         asset_size: preferred_asset.and_then(|a| (a.size > 0).then_some(a.size)),
+        sha256_url: preferred_asset.and_then(|a| {
+            find_sidecar_asset(&api.assets, &a.name, ".sha256")
+                .map(|s| s.browser_download_url.clone())
+        }),
+        minisig_url: preferred_asset.and_then(|a| {
+            find_sidecar_asset(&api.assets, &a.name, ".minisig")
+                .map(|s| s.browser_download_url.clone())
+        }),
     })
 }
 
@@ -423,7 +452,11 @@ impl UpdateManager {
                                         .map(|m| m.len() > 65_536)
                                         .unwrap_or(false)
                                 });
-                            if staged.exists() && size_ok && has_valid_pe_header(&staged) {
+                            if staged.exists()
+                                && size_ok
+                                && has_valid_pe_header(&staged)
+                                && verify_staged_update_artifact(&staged).is_ok()
+                            {
                                 if let Ok(mut st) = state_arc.lock() {
                                     *st = UpdateState::ReadyToInstall {
                                         release,
@@ -434,8 +467,8 @@ impl UpdateManager {
                             }
                         }
 
-                        let is_skipped = !manual
-                            && skipped_version.as_deref() == Some(release.version.as_str());
+                        let is_skipped =
+                            !manual && skipped_version.as_deref() == Some(release.version.as_str());
 
                         if !is_skipped
                             && auto_download
@@ -493,7 +526,11 @@ impl UpdateManager {
 
     /// Launch the downloaded Windows Inno Setup installer in silent auto-restart mode.
     /// Returns `Ok(())` when the installer process has spawned and Sonora should exit cleanly.
-    pub fn launch_installer(&self, installer_path: &std::path::Path, version: &str) -> Result<(), String> {
+    pub fn launch_installer(
+        &self,
+        installer_path: &std::path::Path,
+        version: &str,
+    ) -> Result<(), String> {
         if !installer_path.exists() {
             return Err("Downloaded installer file is missing. Please download again.".to_string());
         }
@@ -502,6 +539,7 @@ impl UpdateManager {
             if !has_valid_pe_header(installer_path) {
                 return Err("Downloaded file is not a valid Windows executable.".to_string());
             }
+            verify_staged_update_artifact(installer_path)?;
             if let Ok(mut st) = self.state.lock() {
                 *st = UpdateState::Installing {
                     version: version.to_string(),
@@ -547,7 +585,10 @@ fn fetch_latest_release() -> Result<ReleaseInfo, String> {
         .map_err(|e| format!("Could not reach GitHub: {}", e))?;
 
     if !resp.status().is_success() {
-        return Err(format!("GitHub API returned HTTP {}", resp.status().as_u16()));
+        return Err(format!(
+            "GitHub API returned HTTP {}",
+            resp.status().as_u16()
+        ));
     }
     let body = resp
         .text()
@@ -594,7 +635,9 @@ fn download_release_blocking(
     if let Ok(entries) = fs::read_dir(updates_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p != final_path {
+            let keep_sha = sidecar_path(&final_path, ".sha256");
+            let keep_sig = sidecar_path(&final_path, ".minisig");
+            if p != final_path && p != keep_sha && p != keep_sig {
                 let _ = fs::remove_file(p);
             }
         }
@@ -702,10 +745,24 @@ fn download_release_blocking(
     }
     drop(file);
 
-    if downloaded < 65_536 || (filename.to_ascii_lowercase().ends_with(".exe") && !has_valid_pe_header(&part_path)) {
+    if downloaded < 65_536
+        || (filename.to_ascii_lowercase().ends_with(".exe") && !has_valid_pe_header(&part_path))
+    {
         let _ = fs::remove_file(&part_path);
         if let Ok(mut st) = state_arc.lock() {
             *st = UpdateState::Error("Downloaded installer failed integrity check.".to_string());
+        }
+        return;
+    }
+
+    if let Err(e) =
+        download_and_verify_sidecars(&client, &release, &part_path, updates_dir, &filename)
+    {
+        let _ = fs::remove_file(&part_path);
+        let _ = fs::remove_file(sidecar_path(&updates_dir.join(&filename), ".sha256"));
+        let _ = fs::remove_file(sidecar_path(&updates_dir.join(&filename), ".minisig"));
+        if let Ok(mut st) = state_arc.lock() {
+            *st = UpdateState::Error(e);
         }
         return;
     }
@@ -725,6 +782,69 @@ fn download_release_blocking(
             installer_path: final_path,
         };
     }
+}
+
+#[cfg(not(target_os = "android"))]
+fn download_and_verify_sidecars(
+    client: &reqwest::blocking::Client,
+    release: &ReleaseInfo,
+    artifact_path: &PathBuf,
+    updates_dir: &std::path::Path,
+    filename: &str,
+) -> Result<(), String> {
+    let sha_url = release.sha256_url.as_deref().ok_or_else(|| {
+        "Release is missing the SHA-256 digest file; refusing to install.".to_string()
+    })?;
+    let sig_url = release.minisig_url.as_deref().ok_or_else(|| {
+        "Release is missing the minisign signature file; refusing to install.".to_string()
+    })?;
+
+    let sha_text = download_trusted_sidecar(client, sha_url)?;
+    let sig_text = download_trusted_sidecar(client, sig_url)?;
+    verify_update_artifact_with_embedded_key(artifact_path, &sha_text, &sig_text)?;
+
+    let final_artifact = updates_dir.join(filename);
+    fs::write(
+        sidecar_path(&final_artifact, ".sha256"),
+        sha_text.as_bytes(),
+    )
+    .map_err(|e| format!("Could not store SHA-256 digest: {}", e))?;
+    fs::write(
+        sidecar_path(&final_artifact, ".minisig"),
+        sig_text.as_bytes(),
+    )
+    .map_err(|e| format!("Could not store minisign signature: {}", e))?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+fn download_trusted_sidecar(
+    client: &reqwest::blocking::Client,
+    url: &str,
+) -> Result<String, String> {
+    if !is_trusted_download_url(url) {
+        return Err("Refused untrusted update sidecar URL.".to_string());
+    }
+    let resp = client
+        .get(url)
+        .send()
+        .map_err(|e| format!("Could not download update sidecar: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Update sidecar server returned HTTP {}",
+            resp.status().as_u16()
+        ));
+    }
+    if !is_trusted_download_url(resp.url().as_str()) {
+        return Err("Update sidecar redirected to untrusted host.".to_string());
+    }
+    let bytes = resp
+        .bytes()
+        .map_err(|e| format!("Could not read update sidecar: {}", e))?;
+    if bytes.len() > MAX_SIDECAR_BYTES {
+        return Err("Update sidecar file is too large.".to_string());
+    }
+    String::from_utf8(bytes.to_vec()).map_err(|_| "Update sidecar is not valid UTF-8.".to_string())
 }
 
 /// Open a URL in the system default web browser.
@@ -820,17 +940,61 @@ mod tests {
         let rel = parse_github_release_json(sample).expect("release should parse");
         assert_eq!(rel.version, "1.2.0");
         assert_eq!(rel.published_date, "2026-12-12");
-        assert_eq!(rel.asset_name.as_deref(), Some("Sonora-Setup-1.2.0-x64.exe"));
+        assert_eq!(
+            rel.asset_name.as_deref(),
+            Some("Sonora-Setup-1.2.0-x64.exe")
+        );
         assert_eq!(rel.asset_size, Some(6_123_456));
+        assert!(rel.sha256_url.is_none());
+        assert!(rel.minisig_url.is_none());
         assert!(rel.notes.contains("Atelier R1"));
         assert!(is_newer_version("1.0.0", &rel.version));
+    }
+
+    #[test]
+    fn parses_github_release_digest_and_minisig_sidecars() {
+        let sample = r###"{
+            "tag_name": "v1.2.0",
+            "name": "Sonora v1.2.0",
+            "body": "notes",
+            "html_url": "https://github.com/ananasviktor148/sonora/releases/tag/v1.2.0",
+            "published_at": "2026-12-12T18:00:00Z",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {
+                    "name": "Sonora-Setup-1.2.0-x64.exe",
+                    "browser_download_url": "https://github.com/ananasviktor148/sonora/releases/download/v1.2.0/Sonora-Setup-1.2.0-x64.exe",
+                    "size": 6123456
+                },
+                {
+                    "name": "Sonora-Setup-1.2.0-x64.exe.sha256",
+                    "browser_download_url": "https://github.com/ananasviktor148/sonora/releases/download/v1.2.0/Sonora-Setup-1.2.0-x64.exe.sha256",
+                    "size": 90
+                },
+                {
+                    "name": "Sonora-Setup-1.2.0-x64.exe.minisig",
+                    "browser_download_url": "https://github.com/ananasviktor148/sonora/releases/download/v1.2.0/Sonora-Setup-1.2.0-x64.exe.minisig",
+                    "size": 320
+                }
+            ]
+        }"###;
+        let rel = parse_github_release_json(sample).expect("release should parse");
+        assert_eq!(
+            rel.sha256_url.as_deref(),
+            Some("https://github.com/ananasviktor148/sonora/releases/download/v1.2.0/Sonora-Setup-1.2.0-x64.exe.sha256")
+        );
+        assert_eq!(
+            rel.minisig_url.as_deref(),
+            Some("https://github.com/ananasviktor148/sonora/releases/download/v1.2.0/Sonora-Setup-1.2.0-x64.exe.minisig")
+        );
     }
 
     #[test]
     fn auto_update_config_defaults_and_backward_compat() {
         let legacy: AppConfig = serde_json::from_str("{}").expect("legacy config parses");
         assert!(legacy.auto_update.enabled);
-        assert!(legacy.auto_update.auto_download);
+        assert!(!legacy.auto_update.auto_download);
         assert!(legacy.auto_update.skipped_version.is_none());
         assert_eq!(legacy.auto_update.last_checked_unix, 0);
         assert!(legacy.auto_update.last_seen_version.is_none());

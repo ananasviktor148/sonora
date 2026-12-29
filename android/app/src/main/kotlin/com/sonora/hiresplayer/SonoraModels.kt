@@ -627,6 +627,10 @@ data class PluginEntryUi(
   val error: String?,
   val capabilitiesSummary: String,
   val parameters: List<PluginParamUi>,
+  val requiresConsent: Boolean = false,
+  val consentOk: Boolean = true,
+  val consentExplanation: String = "",
+  val capabilityFingerprint: String = "",
 )
 
 data class PluginsSnapshotUi(
@@ -685,6 +689,10 @@ object SonoraPluginsJsonParser {
               error = if (o.isNull("error")) null else o.optString("error"),
               capabilitiesSummary = o.optString("capabilities_summary"),
               parameters = params,
+              requiresConsent = o.optBoolean("requires_consent", false),
+              consentOk = o.optBoolean("consent_ok", true),
+              consentExplanation = o.optString("consent_explanation"),
+              capabilityFingerprint = o.optString("capability_fingerprint"),
             ),
           )
         }

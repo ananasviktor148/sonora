@@ -40,6 +40,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # Logging
 log = "0.4"
 
+# Update artifact hashing and minisign (Ed25519) verification
+sha2 = "0.10"
+minisign-verify = "0.2.5"
+
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # Desktop GUI
 eframe = { version = "0.31", default-features = true }

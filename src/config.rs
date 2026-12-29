@@ -659,6 +659,7 @@ pub struct AutoUpdateSettings {
     /// Automatically check GitHub Releases for newer versions on startup (throttled to 6h).
     pub enabled: bool,
     /// Automatically download the installer in the background when a new version is found.
+    /// Defaults to off so a newly discovered installer is fetched only after the user opts in.
     pub auto_download: bool,
     /// Version tag skipped by the user (e.g. "1.1.0"); manual checks still display it.
     pub skipped_version: Option<String>,
@@ -676,7 +677,7 @@ impl Default for AutoUpdateSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            auto_download: true,
+            auto_download: false,
             skipped_version: None,
             last_checked_unix: 0,
             last_seen_version: None,

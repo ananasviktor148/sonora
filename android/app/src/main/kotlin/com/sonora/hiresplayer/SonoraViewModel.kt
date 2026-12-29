@@ -742,6 +742,13 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  fun grantPluginConsentAndEnable(pluginId: String) {
+    runEngineAction {
+      SonoraNative.nativeGrantPluginConsentAndEnable(pluginId)
+      refreshPluginsInternal()
+    }
+  }
+
   fun setPluginParam(pluginId: String, paramId: String, value: Float) {
     viewModelScope.launch(Dispatchers.Default) {
       SonoraNative.nativeSetPluginParam(pluginId, paramId, value)
