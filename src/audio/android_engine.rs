@@ -21,8 +21,7 @@ use crate::audio::dsp::{
     SPECTRUM_BANDS,
 };
 use crate::audio::loudness::{
-    invalidate_cached_loudness, resolve_auto_volume, try_resolve_auto_volume_fast,
-    AutoVolumeResult,
+    invalidate_cached_loudness, resolve_auto_volume, try_resolve_auto_volume_fast, AutoVolumeResult,
 };
 use crate::audio::ringbuf::{VisualizerTap, MAX_METER_CHANNELS, VISUALIZER_FFT_SIZE};
 use crate::audio::{
@@ -187,7 +186,10 @@ impl SonoraMobileEngine {
 
     #[cfg(test)]
     pub fn new_in_memory() -> Self {
-        Self::from_parts(AppConfig::default(), PlaylistLibrary::default_with_references())
+        Self::from_parts(
+            AppConfig::default(),
+            PlaylistLibrary::default_with_references(),
+        )
     }
 
     fn from_parts(config: AppConfig, library: PlaylistLibrary) -> Self {
@@ -333,13 +335,12 @@ impl SonoraMobileEngine {
             let cur_gen = *self.auto_vol_gen.lock().unwrap();
             if p.generation == cur_gen {
                 self.auto_volume = p.status;
-                self.target_auto_gain_lin = if self.auto_volume.active
-                    && self.auto_volume.mode != AutoVolumeMode::Off
-                {
-                    db_to_lin_gain(p.gain_db)
-                } else {
-                    1.0
-                };
+                self.target_auto_gain_lin =
+                    if self.auto_volume.active && self.auto_volume.mode != AutoVolumeMode::Off {
+                        db_to_lin_gain(p.gain_db)
+                    } else {
+                        1.0
+                    };
             }
         }
     }
@@ -528,12 +529,11 @@ impl SonoraMobileEngine {
     }
 
     pub fn load_track(&mut self, playlist_id: &str, index: usize, autoplay: bool) {
-        let Some((entry, pl_len)) = self.library.get(playlist_id).and_then(|pl| {
-            pl.tracks
-                .get(index)
-                .cloned()
-                .map(|e| (e, pl.tracks.len()))
-        }) else {
+        let Some((entry, pl_len)) = self
+            .library
+            .get(playlist_id)
+            .and_then(|pl| pl.tracks.get(index).cloned().map(|e| (e, pl.tracks.len())))
+        else {
             return;
         };
 
@@ -749,7 +749,11 @@ impl SonoraMobileEngine {
         self.up_next_queue.retain(|(_, e)| e.path != entry.path);
         self.up_next_queue
             .push_back((playlist_id.to_string(), entry));
-        self.set_toast(format!("UP NEXT (#{}) · {}", self.up_next_queue.len(), title));
+        self.set_toast(format!(
+            "UP NEXT (#{}) · {}",
+            self.up_next_queue.len(),
+            title
+        ));
     }
 
     pub fn play_up_next_at(&mut self, pos: usize) {
@@ -790,8 +794,7 @@ impl SonoraMobileEngine {
     pub fn next_track(&mut self, user_triggered: bool) {
         let pid = self.playback_playlist_id();
         let len = self.library.get(&pid).map(|p| p.tracks.len()).unwrap_or(0);
-        if !user_triggered
-            && matches!(self.config.repeat_mode, RepeatMode::One | RepeatMode::Once)
+        if !user_triggered && matches!(self.config.repeat_mode, RepeatMode::One | RepeatMode::Once)
         {
             if self.config.repeat_mode == RepeatMode::Once {
                 self.config.repeat_mode = RepeatMode::Off;
@@ -1034,7 +1037,11 @@ impl SonoraMobileEngine {
             analyzing: false,
             mode: res.mode,
             applied_gain_db: if active { res.gain_db } else { 0.0 },
-            measured_lufs: if active { Some(res.measured_lufs) } else { None },
+            measured_lufs: if active {
+                Some(res.measured_lufs)
+            } else {
+                None
+            },
             peak_dbfs: res.peak_dbfs,
             peak_limited: res.peak_limited,
             bypassed_for_dop: false,
@@ -1101,7 +1108,8 @@ impl SonoraMobileEngine {
         let dsd_cfg = self.config.dsd.clone();
 
         std::thread::spawn(move || {
-            let res = resolve_auto_volume(&track_path, &album_peers, &av_cfg, &dsd_cfg, force_rescan);
+            let res =
+                resolve_auto_volume(&track_path, &album_peers, &av_cfg, &dsd_cfg, force_rescan);
             if *gen_arc.lock().unwrap() != gen {
                 return;
             }
@@ -1502,11 +1510,46 @@ impl SonoraMobileEngine {
     }
 
     pub fn set_plugin_enabled(&mut self, id: &str, enabled: bool) {
+        if enabled {
+            if let Some(plugin) = self
+                .plugin_registry
+                .plugins()
+                .iter()
+                .find(|p| p.manifest.id == id)
+            {
+                if plugin.manifest.requires_privileged_consent()
+                    && !self
+                        .config
+                        .plugins
+                        .has_consent_for(id, &plugin.manifest.capability_fingerprint())
+                {
+                    self.set_toast("PLUGIN CONSENT REQUIRED");
+                    return;
+                }
+            }
+        }
         self.config.plugins.set_enabled(id, enabled);
         self.config.save();
         let ch = self.props.as_ref().map(|p| p.channels).unwrap_or(2);
         self.plugin_chain
             .reload_from_disk(&self.config.plugins, self.output_rate, ch);
+    }
+
+    pub fn grant_plugin_consent_and_enable(&mut self, id: &str) {
+        let Some(plugin) = self
+            .plugin_registry
+            .plugins()
+            .iter()
+            .find(|p| p.manifest.id == id)
+            .cloned()
+        else {
+            self.set_toast("PLUGIN NOT FOUND");
+            return;
+        };
+        self.config
+            .plugins
+            .record_consent(id, &plugin.manifest.capability_fingerprint());
+        self.set_plugin_enabled(id, true);
     }
 
     pub fn set_plugin_param(&mut self, id: &str, param_id: &str, value: f32) {
@@ -1655,7 +1698,10 @@ mod tests {
 
         // Pre-staged Studio Reference track 01 + cover art PNG
         assert!(eng.track_info.is_some());
-        assert!(eng.cover_art_bytes().map(|b| b.len() > 100).unwrap_or(false));
+        assert!(eng
+            .cover_art_bytes()
+            .map(|b| b.len() > 100)
+            .unwrap_or(false));
 
         // Play and pull interleaved 32-bit float audio
         eng.play();

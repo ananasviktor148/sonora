@@ -19,9 +19,7 @@ fn with_engine<R>(f: impl FnOnce(&mut SonoraMobileEngine) -> R) -> Option<R> {
 }
 
 fn jstr_to_string(env: &mut JNIEnv, s: JString) -> String {
-    env.get_string(&s)
-        .map(|js| js.into())
-        .unwrap_or_default()
+    env.get_string(&s).map(|js| js.into()).unwrap_or_default()
 }
 
 fn string_to_jstr<'local>(env: &mut JNIEnv<'local>, s: &str) -> JString<'local> {
@@ -100,7 +98,9 @@ pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeSetActualO
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeGetVisualizerFloats<'local>(
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeGetVisualizerFloats<
+    'local,
+>(
     env: JNIEnv<'local>,
     _cls: JClass,
 ) -> JFloatArray<'local> {
@@ -584,4 +584,51 @@ pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeResetPlugi
 ) {
     let pid = jstr_to_string(&mut env, plugin_id);
     with_engine(|eng| eng.reset_plugin_params(&pid));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeGrantPluginConsentAndEnable(
+    mut env: JNIEnv,
+    _cls: JClass,
+    plugin_id: JString,
+) {
+    let id = jstr_to_string(&mut env, plugin_id);
+    with_engine(|eng| eng.grant_plugin_consent_and_enable(&id));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeUpdateMinisignPublicKey<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass,
+) -> JString<'local> {
+    string_to_jstr(
+        &mut env,
+        crate::update_trust::SONORA_UPDATE_MINISIGN_PUBLIC_KEY,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_sonora_hiresplayer_SonoraNative_nativeVerifyUpdateArtifact<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass,
+    artifact_path: JString,
+    sha256_sidecar: JString,
+    minisig_text: JString,
+) -> JString<'local> {
+    let path = jstr_to_string(&mut env, artifact_path);
+    let sha = jstr_to_string(&mut env, sha256_sidecar);
+    let sig = jstr_to_string(&mut env, minisig_text);
+    let result = crate::update_trust::verify_update_artifact_with_embedded_key(
+        std::path::Path::new(&path),
+        &sha,
+        &sig,
+    );
+    match result {
+        Ok(()) => string_to_jstr(&mut env, ""),
+        Err(e) => string_to_jstr(&mut env, &e),
+    }
 }

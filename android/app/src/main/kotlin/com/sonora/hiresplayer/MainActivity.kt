@@ -632,6 +632,7 @@ private fun SonoraAppRoot(vm: SonoraViewModel = viewModel()) {
                         onInstallStarterPack = { vm.installStarterPlugins() },
                         onImportJson = { pluginImportLauncher.launch(arrayOf("application/json", "*/*")) },
                         onToggleEnabled = { id, en -> vm.setPluginEnabled(id, en) },
+                        onGrantConsentAndEnable = { id -> vm.grantPluginConsentAndEnable(id) },
                         onSetParam = { id, pid, v -> vm.setPluginParam(id, pid, v) },
                         onMovePlugin = { id, dir -> vm.movePlugin(id, dir) },
                         onResetParams = { vm.resetPluginParams(it) },

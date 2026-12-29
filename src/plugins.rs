@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::f64::consts::PI;
 use std::ffi::c_void;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -333,8 +333,34 @@ impl PluginManifest {
                     }
                 }
                 DspRuntime::Native => {
-                    if dsp.entry.as_deref().unwrap_or("").trim().is_empty() {
+                    let entry = dsp.entry.as_deref().unwrap_or("").trim();
+                    if entry.is_empty() {
                         return Err("Native DSP plugin must specify dsp.entry library path".into());
+                    }
+                    if !relative_plugin_path_is_lexically_safe(entry) {
+                        return Err(
+                            "Native dsp.entry must be a relative path inside the plugin folder"
+                                .into(),
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(ref ext) = self.extension {
+            if let Some(ref hooks) = ext.hooks {
+                if let Some(ref file) = hooks.now_playing_file {
+                    let trimmed = file.trim();
+                    if !trimmed.is_empty() && !relative_plugin_path_is_lexically_safe(trimmed) {
+                        return Err(
+                            "hooks.now_playing_file must be a relative path inside the plugin folder"
+                                .into(),
+                        );
+                    }
+                }
+                if let Some(ref url) = hooks.webhook_url {
+                    let trimmed = url.trim();
+                    if !trimmed.is_empty() && !is_https_webhook_url(trimmed) {
+                        return Err("hooks.webhook_url must use https://".into());
                     }
                 }
             }
@@ -360,7 +386,9 @@ impl PluginManifest {
                 .as_ref()
                 .is_some_and(|l| !l.url_template.trim().is_empty())
                 || e.hooks.as_ref().is_some_and(|h| {
-                    h.webhook_url.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    h.webhook_url
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
                         || h.now_playing_file
                             .as_deref()
                             .is_some_and(|s| !s.trim().is_empty())
@@ -368,6 +396,115 @@ impl PluginManifest {
                 })
                 || !e.metadata_rules.is_empty()
         })
+    }
+
+    /// Native libraries, command hooks, and webhooks can affect the host beyond audio DSP.
+    pub fn requires_privileged_consent(&self) -> bool {
+        let native = self
+            .dsp
+            .as_ref()
+            .is_some_and(|d| d.runtime == DspRuntime::Native);
+        let hooks = self.extension.as_ref().and_then(|e| e.hooks.as_ref());
+        let command = hooks
+            .and_then(|h| h.command.as_deref())
+            .is_some_and(|s| !s.trim().is_empty());
+        let webhook = hooks
+            .and_then(|h| h.webhook_url.as_deref())
+            .is_some_and(|s| !s.trim().is_empty());
+        native || command || webhook
+    }
+
+    /// Stable fingerprint of privileged capabilities. Consent is re-requested when this changes.
+    pub fn capability_fingerprint(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(ref dsp) = self.dsp {
+            if dsp.runtime == DspRuntime::Native {
+                parts.push(format!(
+                    "native:{}",
+                    dsp.entry.as_deref().unwrap_or("").trim()
+                ));
+            }
+        }
+        if let Some(hooks) = self.extension.as_ref().and_then(|e| e.hooks.as_ref()) {
+            if let Some(cmd) = hooks
+                .command
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                parts.push(format!("command:{} {:?}", cmd, hooks.command_args));
+            }
+            if let Some(url) = hooks
+                .webhook_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                parts.push(format!("webhook:{}", url));
+            }
+        }
+        parts.join("|")
+    }
+
+    pub fn consent_explanation(&self) -> String {
+        let mut lines = vec![format!(
+            "Enable \"{}\"? This plugin requests extra capabilities:",
+            self.name.trim()
+        )];
+        if self
+            .dsp
+            .as_ref()
+            .is_some_and(|d| d.runtime == DspRuntime::Native)
+        {
+            lines.push("• Load native code from the plugin folder into the Sonora process.".into());
+        }
+        if let Some(hooks) = self.extension.as_ref().and_then(|e| e.hooks.as_ref()) {
+            if hooks
+                .command
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                lines.push("• Run a desktop command on playback events (hooks.command).".into());
+            }
+            if let Some(url) = hooks
+                .webhook_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                lines.push(format!(
+                    "• Send playback metadata, including the local file path, to {}.",
+                    url
+                ));
+            }
+        }
+        lines.push(
+            "Sonora will remember this choice until the plugin's capabilities change.".into(),
+        );
+        lines.join("\n")
+    }
+
+    /// Folder-aware checks that catch `..` and symlink escapes after the plugin is on disk.
+    pub fn validate_in_folder(&self, folder: &Path) -> Result<(), String> {
+        self.validate()?;
+        if let Some(ref dsp) = self.dsp {
+            if dsp.runtime == DspRuntime::Native {
+                if let Some(ref entry) = dsp.entry {
+                    confine_plugin_path(folder, entry, PathConfineMode::ExistingOrLexical)?;
+                }
+            }
+        }
+        if let Some(file) = self
+            .extension
+            .as_ref()
+            .and_then(|e| e.hooks.as_ref())
+            .and_then(|h| h.now_playing_file.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            confine_plugin_path(folder, file, PathConfineMode::Write)?;
+        }
+        Ok(())
     }
 }
 
@@ -378,6 +515,9 @@ impl PluginManifest {
 pub struct PluginUserEntry {
     pub enabled: bool,
     pub params: BTreeMap<String, f32>,
+    /// Capability fingerprint the user consented to. Empty if never consented.
+    #[serde(default)]
+    pub consented_capabilities: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -397,6 +537,42 @@ impl PluginConfig {
     pub fn set_enabled(&mut self, id: &str, enabled: bool) {
         self.ensure_in_order(id);
         self.states.entry(id.to_string()).or_default().enabled = enabled;
+    }
+
+    pub fn consented_capabilities(&self, id: &str) -> Option<&str> {
+        self.states
+            .get(id)
+            .and_then(|e| e.consented_capabilities.as_deref())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn has_consent_for(&self, id: &str, fingerprint: &str) -> bool {
+        if fingerprint.is_empty() {
+            return true;
+        }
+        self.consented_capabilities(id) == Some(fingerprint)
+    }
+
+    pub fn record_consent(&mut self, id: &str, fingerprint: &str) {
+        self.ensure_in_order(id);
+        self.states
+            .entry(id.to_string())
+            .or_default()
+            .consented_capabilities = Some(fingerprint.to_string());
+    }
+
+    pub fn is_effectively_enabled(&self, plugin: &LoadedPlugin) -> bool {
+        if plugin.error.is_some() || !self.is_enabled(&plugin.manifest.id) {
+            return false;
+        }
+        if plugin.manifest.requires_privileged_consent() {
+            self.has_consent_for(
+                &plugin.manifest.id,
+                &plugin.manifest.capability_fingerprint(),
+            )
+        } else {
+            true
+        }
     }
 
     pub fn param_value(&self, id: &str, param: &PluginParamSpec) -> f32 {
@@ -471,6 +647,10 @@ pub struct PluginUiEntry {
     pub folder: String,
     pub parameters: Vec<PluginParamUi>,
     pub capabilities_summary: String,
+    pub requires_consent: bool,
+    pub consent_ok: bool,
+    pub consent_explanation: String,
+    pub capability_fingerprint: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -583,7 +763,7 @@ impl PluginRegistry {
                         if manifest.id.trim().is_empty() {
                             manifest.id = fallback_id;
                         }
-                        let err = manifest.validate().err();
+                        let err = manifest.validate_in_folder(&folder).err();
                         self.plugins.push(LoadedPlugin {
                             manifest,
                             folder,
@@ -637,7 +817,7 @@ impl PluginRegistry {
     pub fn active_dsp_names(&self, cfg: &PluginConfig) -> Vec<String> {
         self.ordered_plugins(cfg)
             .into_iter()
-            .filter(|p| p.error.is_none() && p.manifest.has_dsp() && cfg.is_enabled(&p.manifest.id))
+            .filter(|p| p.manifest.has_dsp() && cfg.is_effectively_enabled(p))
             .map(|p| p.manifest.name.clone())
             .collect()
     }
@@ -649,7 +829,7 @@ impl PluginRegistry {
         let mut entries = Vec::with_capacity(ordered.len());
 
         for p in ordered {
-            let enabled = p.error.is_none() && cfg.is_enabled(&p.manifest.id);
+            let enabled = cfg.is_effectively_enabled(p);
             if enabled && p.manifest.has_dsp() {
                 active_dsp_count += 1;
             }
@@ -660,7 +840,9 @@ impl PluginRegistry {
             let mut caps = Vec::new();
             if let Some(ref dsp) = p.manifest.dsp {
                 match dsp.runtime {
-                    DspRuntime::Graph => caps.push(format!("DSP GRAPH ({} STAGES)", dsp.stages.len())),
+                    DspRuntime::Graph => {
+                        caps.push(format!("DSP GRAPH ({} STAGES)", dsp.stages.len()))
+                    }
                     DspRuntime::Native => caps.push(format!(
                         "NATIVE LIB ({})",
                         dsp.entry.as_deref().unwrap_or("lib")
@@ -732,6 +914,11 @@ impl PluginRegistry {
                 } else {
                     caps.join(" · ")
                 },
+                requires_consent: p.manifest.requires_privileged_consent(),
+                consent_ok: cfg
+                    .has_consent_for(&p.manifest.id, &p.manifest.capability_fingerprint()),
+                consent_explanation: p.manifest.consent_explanation(),
+                capability_fingerprint: p.manifest.capability_fingerprint(),
             });
         }
 
@@ -839,9 +1026,7 @@ impl PluginRegistry {
                     hooks: Some(HookSpec {
                         webhook_url: None,
                         now_playing_file: Some("now_playing.txt".into()),
-                        now_playing_template: Some(
-                            "{artist} — {title} [{format} · {rate}]".into(),
-                        ),
+                        now_playing_template: Some("{artist} — {title} [{format} · {rate}]".into()),
                         command: None,
                         command_args: Vec::new(),
                     }),
@@ -904,6 +1089,7 @@ impl PluginRegistry {
         manifest.validate()?;
         let folder = self.plugins_dir.join(&manifest.id);
         fs::create_dir_all(&folder).map_err(|e| format!("Create dir failed: {}", e))?;
+        manifest.validate_in_folder(&folder)?;
         let pretty = serde_json::to_string_pretty(&manifest)
             .map_err(|e| format!("Serialize error: {}", e))?;
         fs::write(folder.join("manifest.json"), pretty)
@@ -921,9 +1107,15 @@ impl PluginRegistry {
         let dst_folder = self.plugins_dir.join(&manifest.id);
         if let Some(ref dsp) = manifest.dsp {
             if let Some(ref entry) = dsp.entry {
-                let src_lib = src_folder.join(entry);
+                let src_lib =
+                    confine_plugin_path(src_folder, entry, PathConfineMode::ExistingOrLexical)
+                        .map_err(|e| {
+                            format!("Refusing native library outside plugin folder: {}", e)
+                        })?;
                 if src_lib.is_file() {
-                    let dst_lib = dst_folder.join(entry);
+                    let dst_lib =
+                        confine_plugin_path(&dst_folder, entry, PathConfineMode::Write)
+                            .map_err(|e| format!("Refusing native library destination: {}", e))?;
                     if let Some(parent) = dst_lib.parent() {
                         let _ = fs::create_dir_all(parent);
                     }
@@ -955,7 +1147,7 @@ impl PluginRegistry {
     pub fn active_lyrics_providers(&self, cfg: &PluginConfig) -> Vec<(String, LyricsProviderSpec)> {
         self.ordered_plugins(cfg)
             .into_iter()
-            .filter(|p| p.error.is_none() && cfg.is_enabled(&p.manifest.id))
+            .filter(|p| cfg.is_effectively_enabled(p))
             .filter_map(|p| {
                 p.manifest
                     .extension
@@ -976,7 +1168,7 @@ impl PluginRegistry {
         album: &mut String,
     ) {
         for p in self.ordered_plugins(cfg) {
-            if p.error.is_some() || !cfg.is_enabled(&p.manifest.id) {
+            if !cfg.is_effectively_enabled(p) {
                 continue;
             }
             let Some(ref ext) = p.manifest.extension else {
@@ -1006,7 +1198,7 @@ impl PluginRegistry {
     pub fn dispatch_playback_event(&self, cfg: &PluginConfig, payload: PlaybackEventPayload) {
         let mut jobs: Vec<(String, PathBuf, HookSpec)> = Vec::new();
         for p in self.ordered_plugins(cfg) {
-            if p.error.is_some() || !cfg.is_enabled(&p.manifest.id) {
+            if !cfg.is_effectively_enabled(p) {
                 continue;
             }
             if let Some(ref ext) = p.manifest.extension {
@@ -1026,11 +1218,23 @@ impl PluginRegistry {
                 if let Some(ref rel_or_abs) = hooks.now_playing_file {
                     let trimmed = rel_or_abs.trim();
                     if !trimmed.is_empty() {
-                        let out_path = if Path::new(trimmed).is_absolute() {
-                            PathBuf::from(trimmed)
-                        } else {
-                            folder.join(trimmed)
-                        };
+                        let out_path =
+                            match confine_plugin_path(&folder, trimmed, PathConfineMode::Write) {
+                                Ok(path) => path,
+                                Err(e) => {
+                                    Self::push_log(
+                                        &logs,
+                                        format!(
+                                            "[{}] refused now-playing path: {}",
+                                            plugin_name, e
+                                        ),
+                                    );
+                                    continue;
+                                }
+                            };
+                        if let Some(parent) = out_path.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
                         let tpl = hooks
                             .now_playing_template
                             .as_deref()
@@ -1043,7 +1247,12 @@ impl PluginRegistry {
                         match fs::write(&out_path, &text) {
                             Ok(()) => Self::push_log(
                                 &logs,
-                                format!("[{}] {} -> wrote {}", plugin_name, payload.event, out_path.display()),
+                                format!(
+                                    "[{}] {} -> wrote {}",
+                                    plugin_name,
+                                    payload.event,
+                                    out_path.display()
+                                ),
                             ),
                             Err(e) => Self::push_log(
                                 &logs,
@@ -1057,7 +1266,7 @@ impl PluginRegistry {
                 #[cfg(not(target_os = "android"))]
                 if let Some(ref url) = hooks.webhook_url {
                     let url_t = url.trim();
-                    if url_t.starts_with("http://") || url_t.starts_with("https://") {
+                    if is_https_webhook_url(url_t) {
                         let body = serde_json::json!({
                             "event": payload.event,
                             "title": payload.title,
@@ -1284,14 +1493,7 @@ impl BiquadState {
                 -2.0 * cos_w0,
                 1.0 - alpha,
             ),
-            BiquadKind::BandPass => (
-                alpha,
-                0.0,
-                -alpha,
-                1.0 + alpha,
-                -2.0 * cos_w0,
-                1.0 - alpha,
-            ),
+            BiquadKind::BandPass => (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos_w0, 1.0 - alpha),
             BiquadKind::Notch => (
                 1.0,
                 -2.0 * cos_w0,
@@ -1380,10 +1582,20 @@ impl DelayState {
         self.write_pos = 0;
     }
 
-    fn process(&mut self, planar: &mut [Vec<f32>], sr: u32, delay_ms: f32, feedback: f32, mix: f32) {
-        let delay_samples = ((sr as f32 * delay_ms.clamp(0.5, 250.0) / 1000.0).round() as usize).max(1);
+    fn process(
+        &mut self,
+        planar: &mut [Vec<f32>],
+        sr: u32,
+        delay_ms: f32,
+        feedback: f32,
+        mix: f32,
+    ) {
+        let delay_samples =
+            ((sr as f32 * delay_ms.clamp(0.5, 250.0) / 1000.0).round() as usize).max(1);
         let buf_len = (delay_samples + 1).max(2);
-        if self.bufs.len() != planar.len() || self.bufs.first().map(|b| b.len()).unwrap_or(0) != buf_len {
+        if self.bufs.len() != planar.len()
+            || self.bufs.first().map(|b| b.len()).unwrap_or(0) != buf_len
+        {
             self.bufs = vec![vec![0.0; buf_len]; planar.len()];
             self.write_pos = 0;
         }
@@ -1876,7 +2088,7 @@ impl PluginDspChain {
 
         let reg = PluginRegistry::load_from_dir(self.plugins_dir.clone());
         for p in reg.ordered_plugins(cfg) {
-            if p.error.is_some() || !cfg.is_enabled(&p.manifest.id) {
+            if !cfg.is_effectively_enabled(p) {
                 continue;
             }
             let Some(ref dsp) = p.manifest.dsp else {
@@ -1895,7 +2107,21 @@ impl PluginDspChain {
                 }
                 DspRuntime::Native => {
                     if let Some(ref entry) = dsp.entry {
-                        let lib_path = p.folder.join(entry);
+                        let lib_path = match confine_plugin_path(
+                            &p.folder,
+                            entry,
+                            PathConfineMode::ExistingOrLexical,
+                        ) {
+                            Ok(path) => path,
+                            Err(e) => {
+                                log::warn!(
+                                    "Refusing native DSP plugin '{}' outside its folder: {}",
+                                    p.manifest.id,
+                                    e
+                                );
+                                continue;
+                            }
+                        };
                         match NativeDspInstance::load(&lib_path, self.sample_rate, self.channels) {
                             Ok(inst) => {
                                 self.slots.push(ActiveDspSlot {
@@ -2040,7 +2266,8 @@ impl PluginDspChain {
                             }
                             StageRuntime::StereoWidth { width, width_param } => {
                                 if planar.len() >= 2 {
-                                    let w = (param_val(width_param, *width) / 100.0).clamp(0.0, 2.0);
+                                    let w =
+                                        (param_val(width_param, *width) / 100.0).clamp(0.0, 2.0);
                                     let (left_slice, right_all) = planar.split_at_mut(1);
                                     let l_buf = &mut left_slice[0];
                                     let r_buf = &mut right_all[0];
@@ -2411,6 +2638,126 @@ pub fn starter_plugin_manifests() -> Vec<PluginManifest> {
     ]
 }
 
+// ── Path confinement & webhook policy ────────────────────────────────────────
+
+#[derive(Clone, Copy)]
+enum PathConfineMode {
+    /// File may or may not exist. If it exists, canonicalize and reject symlink escapes.
+    ExistingOrLexical,
+    /// Destination for a write. Existing targets are canonicalized; new files stay under the folder.
+    Write,
+}
+
+/// Returns true when `raw` is a relative path with no `..`, root, or Windows prefix components.
+pub fn relative_plugin_path_is_lexically_safe(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains('\0') {
+        return false;
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute() {
+        return false;
+    }
+    // Reject Windows drive-relative (`C:foo`) and UNC paths that `is_absolute` can miss.
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' {
+        return false;
+    }
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        return false;
+    }
+    for component in path.components() {
+        match component {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
+}
+
+fn path_is_within(path: &Path, root: &Path) -> bool {
+    path.starts_with(root)
+}
+
+fn canonicalize_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
+    let mut current = path.to_path_buf();
+    loop {
+        if current.exists() {
+            return current
+                .canonicalize()
+                .map_err(|e| format!("Could not resolve path: {}", e));
+        }
+        match current.parent() {
+            Some(parent) if parent != current => current = parent.to_path_buf(),
+            _ => {
+                return Err("Could not resolve an existing parent directory.".into());
+            }
+        }
+    }
+}
+
+/// Resolve `raw` inside `plugin_folder`, rejecting absolute paths, `..`, and symlink escapes.
+fn confine_plugin_path(
+    plugin_folder: &Path,
+    raw: &str,
+    mode: PathConfineMode,
+) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if !relative_plugin_path_is_lexically_safe(trimmed) {
+        return Err("Path must be relative and stay inside the plugin folder.".into());
+    }
+    fs::create_dir_all(plugin_folder).ok();
+    let root = plugin_folder
+        .canonicalize()
+        .map_err(|e| format!("Could not resolve plugin folder: {}", e))?;
+    let joined = plugin_folder.join(trimmed);
+
+    if joined.exists() {
+        let resolved = joined
+            .canonicalize()
+            .map_err(|e| format!("Could not resolve path: {}", e))?;
+        if !path_is_within(&resolved, &root) {
+            return Err("Path resolves outside the plugin folder.".into());
+        }
+        return Ok(resolved);
+    }
+
+    match mode {
+        PathConfineMode::ExistingOrLexical => {
+            // Native libraries must exist to load; still reject a missing path whose
+            // existing ancestor escaped via symlink.
+            let ancestor = canonicalize_existing_ancestor(&joined)?;
+            if !path_is_within(&ancestor, &root) {
+                return Err("Path resolves outside the plugin folder.".into());
+            }
+            Ok(joined)
+        }
+        PathConfineMode::Write => {
+            let ancestor =
+                canonicalize_existing_ancestor(joined.parent().unwrap_or(plugin_folder))?;
+            if !path_is_within(&ancestor, &root) {
+                return Err("Path resolves outside the plugin folder.".into());
+            }
+            Ok(joined)
+        }
+    }
+}
+
+/// Plugin webhooks must use HTTPS. Plain HTTP is rejected, including localhost,
+/// because payloads include local file paths.
+pub fn is_https_webhook_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
+    !host.is_empty() && !host.contains(' ') && host != ":"
+}
+
 // ── Utilities ────────────────────────────────────────────────────────────────
 
 fn slugify_id(name: &str) -> String {
@@ -2523,7 +2870,10 @@ mod tests {
             .zip(orig_l.iter())
             .map(|(a, b)| (a - b).abs())
             .fold(0.0_f32, f32::max);
-        assert!(max_diff > 0.01, "DSP plugins should audibly transform signal");
+        assert!(
+            max_diff > 0.01,
+            "DSP plugins should audibly transform signal"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2564,5 +2914,138 @@ mod tests {
         assert!(broken.error.is_some());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn confine_plugin_path_rejects_parent_and_absolute_escapes() {
+        let dir = temp_plugin_dir("confine");
+        let plugin = dir.join("safe-plugin");
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(plugin.join("inside.dll"), b"mz").unwrap();
+        fs::write(dir.join("outside.dll"), b"mz").unwrap();
+
+        let inside = confine_plugin_path(&plugin, "inside.dll", PathConfineMode::ExistingOrLexical)
+            .expect("in-folder library");
+        assert!(inside.ends_with("inside.dll"));
+
+        assert!(confine_plugin_path(
+            &plugin,
+            "../outside.dll",
+            PathConfineMode::ExistingOrLexical
+        )
+        .is_err());
+        assert!(confine_plugin_path(
+            &plugin,
+            "..\\outside.dll",
+            PathConfineMode::ExistingOrLexical
+        )
+        .is_err());
+        let abs = dir.join("outside.dll");
+        assert!(confine_plugin_path(
+            &plugin,
+            abs.to_str().unwrap(),
+            PathConfineMode::ExistingOrLexical
+        )
+        .is_err());
+        assert!(confine_plugin_path(&plugin, "now_playing.txt", PathConfineMode::Write).is_ok());
+        assert!(confine_plugin_path(&plugin, "../escape.txt", PathConfineMode::Write).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn confine_plugin_path_rejects_symlink_escape() {
+        let dir = temp_plugin_dir("symlink");
+        let plugin = dir.join("safe-plugin");
+        fs::create_dir_all(&plugin).unwrap();
+        let outside = dir.join("outside.dll");
+        fs::write(&outside, b"mz").unwrap();
+        let link = plugin.join("linked.dll");
+
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&outside, &link);
+        #[cfg(not(windows))]
+        let linked = std::os::unix::fs::symlink(&outside, &link);
+
+        if linked.is_err() {
+            // Creating symlinks can require extra privileges; skip rather than flake.
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let err = confine_plugin_path(&plugin, "linked.dll", PathConfineMode::ExistingOrLexical)
+            .expect_err("symlink escape must be rejected");
+        assert!(err.contains("outside"), "unexpected error: {}", err);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webhook_https_required_and_http_rejected() {
+        assert!(is_https_webhook_url("https://example.com/hook"));
+        assert!(!is_https_webhook_url("http://example.com/hook"));
+        assert!(!is_https_webhook_url("http://127.0.0.1:8080/hook"));
+        assert!(!is_https_webhook_url("http://localhost/hook"));
+        assert!(!is_https_webhook_url("https://"));
+        assert!(!is_https_webhook_url("ftp://example.com/hook"));
+
+        let mut manifest = PluginManifest {
+            id: "hook".into(),
+            name: "Hook".into(),
+            ..Default::default()
+        };
+        manifest.extension = Some(ExtensionSpec {
+            hooks: Some(HookSpec {
+                webhook_url: Some("http://example.com/hook".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert!(manifest.validate().is_err());
+        manifest
+            .extension
+            .as_mut()
+            .unwrap()
+            .hooks
+            .as_mut()
+            .unwrap()
+            .webhook_url = Some("https://example.com/hook".into());
+        assert!(manifest.validate().is_ok());
+    }
+
+    #[test]
+    fn privileged_plugins_need_matching_consent() {
+        let mut manifest = PluginManifest {
+            id: "native-fx".into(),
+            name: "Native FX".into(),
+            dsp: Some(DspPluginSpec {
+                runtime: DspRuntime::Native,
+                entry: Some("fx.dll".into()),
+                stages: Vec::new(),
+            }),
+            ..Default::default()
+        };
+        assert!(manifest.requires_privileged_consent());
+        let fp = manifest.capability_fingerprint();
+        assert!(fp.contains("native:fx.dll"));
+
+        let loaded = LoadedPlugin {
+            manifest: manifest.clone(),
+            folder: PathBuf::from("."),
+            error: None,
+        };
+        let mut cfg = PluginConfig::default();
+        cfg.set_enabled("native-fx", true);
+        assert!(!cfg.is_effectively_enabled(&loaded));
+        cfg.record_consent("native-fx", &fp);
+        assert!(cfg.is_effectively_enabled(&loaded));
+
+        manifest.dsp.as_mut().unwrap().entry = Some("other.dll".into());
+        let changed = LoadedPlugin {
+            manifest,
+            folder: PathBuf::from("."),
+            error: None,
+        };
+        assert!(!cfg.is_effectively_enabled(&changed));
     }
 }

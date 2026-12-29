@@ -22,6 +22,8 @@ data class AndroidReleaseInfo(
   val assetName: String?,
   val downloadUrl: String?,
   val assetSize: Long?,
+  val sha256Url: String? = null,
+  val minisigUrl: String? = null,
 )
 
 sealed class AndroidUpdateState {
@@ -265,6 +267,21 @@ object SonoraUpdater {
         }
       }
 
+      var sha256Url: String? = null
+      var minisigUrl: String? = null
+      if (assets != null && bestName != null) {
+        val shaName = "$bestName.sha256"
+        val sigName = "$bestName.minisig"
+        for (i in 0 until assets.length()) {
+          val a = assets.optJSONObject(i) ?: continue
+          val name = a.optString("name")
+          val dl = a.optString("browser_download_url")
+          if (!isTrustedGitHubUrl(dl)) continue
+          if (name.equals(shaName, ignoreCase = true)) sha256Url = dl
+          if (name.equals(sigName, ignoreCase = true)) minisigUrl = dl
+        }
+      }
+
       return AndroidReleaseInfo(
         version = cleanVer,
         tagName = tag,
@@ -275,6 +292,8 @@ object SonoraUpdater {
         assetName = bestName,
         downloadUrl = bestUrl,
         assetSize = bestSize,
+        sha256Url = sha256Url,
+        minisigUrl = minisigUrl,
       )
     } finally {
       conn.disconnect()
@@ -288,7 +307,13 @@ object SonoraUpdater {
     val f = File(dir, safeName)
     if (!f.exists()) return null
     val sizeOk = release.assetSize?.let { f.length() == it } ?: (f.length() > 65_536L)
-    return if (sizeOk && hasZipMagic(f)) f else null
+    if (!(sizeOk && hasZipMagic(f))) return null
+    return try {
+      verifyDownloadedApk(f, release)
+      f
+    } catch (_: Exception) {
+      null
+    }
   }
 
   fun downloadApk(
@@ -360,6 +385,7 @@ object SonoraUpdater {
         tmpFile.delete()
         throw IllegalStateException("Downloaded APK is corrupted or invalid")
       }
+      verifyDownloadedApk(tmpFile, release)
       if (finalFile.exists()) finalFile.delete()
       if (!tmpFile.renameTo(finalFile)) {
         tmpFile.copyTo(finalFile, overwrite = true)
@@ -383,6 +409,12 @@ object SonoraUpdater {
         .putString(KEY_PENDING_TITLE, release.title)
         .putString(KEY_PENDING_BODY, release.notes)
         .apply()
+    }
+
+    try {
+      verifyDownloadedApk(apkFile, release)
+    } catch (e: Exception) {
+      return e.message ?: "UPDATE SIGNATURE CHECK FAILED"
     }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -423,6 +455,55 @@ object SonoraUpdater {
     bytes >= 1_048_576L -> String.format("%.1f MB", bytes / 1_048_576.0)
     bytes >= 1_024L -> String.format("%.0f KB", bytes / 1_024.0)
     else -> "$bytes B"
+  }
+
+  private fun verifyDownloadedApk(apkFile: File, release: AndroidReleaseInfo) {
+    val shaUrl = release.sha256Url
+      ?: throw IllegalStateException("Release is missing the SHA-256 digest file; refusing to install.")
+    val sigUrl = release.minisigUrl
+      ?: throw IllegalStateException("Release is missing the minisign signature file; refusing to install.")
+    val shaText = downloadTrustedSidecar(shaUrl)
+    val sigText = downloadTrustedSidecar(sigUrl)
+    val err = SonoraNative.nativeVerifyUpdateArtifact(apkFile.absolutePath, shaText, sigText)
+    if (err.isNotEmpty()) {
+      throw IllegalStateException(err)
+    }
+  }
+
+  private fun downloadTrustedSidecar(url: String): String {
+    var currentUrl = url
+    var redirects = 0
+    while (true) {
+      if (!isTrustedGitHubUrl(currentUrl)) {
+        throw IllegalStateException("Untrusted update sidecar URL")
+      }
+      val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects = false
+        connectTimeout = 15_000
+        readTimeout = 30_000
+        setRequestProperty("User-Agent", "Sonora-Android-Updater")
+      }
+      try {
+        val code = conn.responseCode
+        if (code in 301..308) {
+          val loc = conn.getHeaderField("Location")
+            ?: throw IllegalStateException("Empty sidecar redirect")
+          if (++redirects > 6) throw IllegalStateException("Too many sidecar redirects")
+          currentUrl = loc
+          continue
+        }
+        if (code !in 200..299) {
+          throw IllegalStateException("Sidecar download failed (HTTP $code)")
+        }
+        val bytes = conn.inputStream.use { it.readBytes() }
+        if (bytes.size > 64 * 1024) {
+          throw IllegalStateException("Update sidecar file is too large")
+        }
+        return bytes.toString(Charsets.UTF_8)
+      } finally {
+        conn.disconnect()
+      }
+    }
   }
 
   private fun hasZipMagic(file: File): Boolean {

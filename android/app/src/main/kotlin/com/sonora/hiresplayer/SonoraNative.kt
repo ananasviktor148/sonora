@@ -60,6 +60,13 @@ object SonoraNative {
   external fun nativeImportPluginJson(rawJson: String): String
   external fun nativeDeletePlugin(pluginId: String)
   external fun nativeSetPluginEnabled(pluginId: String, enabled: Boolean)
+  external fun nativeGrantPluginConsentAndEnable(pluginId: String)
+  external fun nativeUpdateMinisignPublicKey(): String
+  external fun nativeVerifyUpdateArtifact(
+    artifactPath: String,
+    sha256Sidecar: String,
+    minisigText: String,
+  ): String
   external fun nativeSetPluginParam(pluginId: String, paramId: String, value: Float)
   external fun nativeMovePlugin(pluginId: String, direction: Int)
   external fun nativeResetPluginParams(pluginId: String)

@@ -40,6 +40,7 @@ fun PluginsScreen(
   onInstallStarterPack: () -> Unit,
   onImportJson: () -> Unit,
   onToggleEnabled: (String, Boolean) -> Unit,
+  onGrantConsentAndEnable: (String) -> Unit,
   onSetParam: (String, String, Float) -> Unit,
   onMovePlugin: (String, Int) -> Unit,
   onResetParams: (String) -> Unit,
@@ -47,6 +48,7 @@ fun PluginsScreen(
 ) {
   var showHelp by remember { mutableStateOf(false) }
   var pendingDelete by remember { mutableStateOf<PluginEntryUi?>(null) }
+  var pendingConsent by remember { mutableStateOf<PluginEntryUi?>(null) }
 
   Column(
     modifier = Modifier
@@ -117,7 +119,13 @@ fun PluginsScreen(
               index = idx,
               total = plugins.plugins.size,
               plugin = plugin,
-              onToggleEnabled = { onToggleEnabled(plugin.id, !plugin.enabled) },
+              onToggleEnabled = {
+                if (!plugin.enabled && plugin.requiresConsent && !plugin.consentOk) {
+                  pendingConsent = plugin
+                } else {
+                  onToggleEnabled(plugin.id, !plugin.enabled)
+                }
+              },
               onSetParam = { paramId, v -> onSetParam(plugin.id, paramId, v) },
               onMoveUp = { onMovePlugin(plugin.id, -1) },
               onMoveDown = { onMovePlugin(plugin.id, 1) },
@@ -145,6 +153,22 @@ fun PluginsScreen(
     }
 
     Spacer(Modifier.height(12.dp))
+  }
+
+  pendingConsent?.let { plugin ->
+    SwissConfirmDialog(
+      title = "Enable Plugin?",
+      message = plugin.consentExplanation.ifBlank {
+        "This plugin can load native code, run commands, or send playback metadata to a webhook. Enable it only if you trust the source."
+      },
+      confirmLabel = "ENABLE",
+      destructive = false,
+      onConfirm = {
+        pendingConsent = null
+        onGrantConsentAndEnable(plugin.id)
+      },
+      onDismiss = { pendingConsent = null },
+    )
   }
 
   pendingDelete?.let { plugin ->

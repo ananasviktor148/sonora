@@ -125,7 +125,7 @@ Sonora processes audio through a lock-free, real-time 64-bit floating-point pipe
 
 ### Built-In Auto-Updater (Desktop)
 - **Automatic GitHub Releases Checks**: Quietly checks `ananasviktor148/sonora` releases in the background on startup (throttled to every 6 hours) with zero impact on audio playback.
-- **Background Download & Silent In-Place Upgrade**: Streams verified HTTPS Windows installers (`Sonora-Setup-*.exe`) from trusted GitHub release hosts with live progress, verifies PE headers, and lets you click **Install & Restart** to upgrade and relaunch Sonora automatically.
+- **Background Download & Silent In-Place Upgrade**: Streams HTTPS Windows installers (`Sonora-Setup-*.exe`) from trusted GitHub release hosts with live progress, verifies the published SHA-256 digest and minisign signature, and lets you click **Install & Restart** to upgrade and relaunch Sonora automatically. Background download is off by default.
 - **Full Control**: Click the top-bar `v1.0.0` badge anytime to check manually, read release notes, skip a version, or toggle auto-check / background download.
 
 ### Universal Format & Decoder Engine
@@ -195,9 +195,9 @@ Set `"runtime": "native"` and `"entry": "my_fx.dll"` (Windows) or `"libmy_fx.so"
 ### App Extensions
 Extensions (`"kind": "extension"` or `"hybrid"`) can define:
 - **`lyrics_provider`**: Custom HTTP endpoint using `{artist}`, `{title}`, and `{album}` placeholders.
-- **`hooks.now_playing_file`**: Writes formatted track telemetry (e.g. for OBS/stream overlays) on track start, pause, and stop.
-- **`hooks.webhook_url`**: Sends JSON playback event payloads asynchronously.
-- **`hooks.command`** *(Desktop)*: Launches a custom CLI command with templated arguments.
+- **`hooks.now_playing_file`**: Writes formatted track telemetry (e.g. for OBS/stream overlays) on track start, pause, and stop. Paths must stay inside the plugin folder.
+- **`hooks.webhook_url`**: Sends JSON playback event payloads asynchronously over HTTPS only.
+- **`hooks.command`** *(Desktop)*: Launches a custom CLI command with templated arguments. Enabling native libraries, command hooks, or webhooks asks for confirmation.
 - **`metadata_rules`**: Substring/regex cleanup rules applied to track metadata.
 
 ---
@@ -225,6 +225,8 @@ To package the Windows installer with **Inno Setup 6**:
 iscc installer\SonoraSetup.iss
 ```
 Output: `dist/Sonora-Setup-1.2.4-x64.exe`.
+
+Release artifacts must also publish `.sha256` and `.minisig` sidecars. See [docs/UPDATE_SIGNING.md](docs/UPDATE_SIGNING.md).
 
 ### Android APK (`arm64-v8a`)
 1. Install the Android ARM64 Rust target (`rustup target add aarch64-linux-android`), **JDK 17**, and the **Android SDK/NDK**.
