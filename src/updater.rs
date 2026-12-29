@@ -26,16 +26,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CURRENT_RELEASE_TITLE: &str =
-    "Sonora v1.2.5 — Signed Updates, Plugin Security & Desktop UI Readability";
-pub const CURRENT_RELEASE_NOTES: &str = r###"## Security & Safer Updates
-- **Cryptographically Signed Updates (Windows & Android)**: Every installer and APK download is verified fail-closed against a published SHA-256 digest and Ed25519 minisign signature before staging and again before installation.
-- **Safer Auto-Download Default**: Background auto-download is now off by default on both Desktop and Android (update checks remain on, and you can opt back in anytime inside Software Updates).
-- **Plugin Protections**: Native plugin libraries and now-playing file writes are confined strictly inside each plugin folder (blocking `..`, absolute paths, and symlink/dangling-symlink escapes), webhooks require HTTPS, and plugins requesting native code, commands, or webhooks require explicit confirmation (re-prompting if capabilities change).
-
-## Windows Desktop UI Overhaul
-- **12 px Minimum Font & Calmer Hierarchy**: Raised all small 8–11 px text labels to a 12 px minimum floor with cleaner proportional typography on controls and plain-English labels.
-- **Collapsible Library & Full-Width Settings Tabs**: Added a `Library` toggle to hide/show the left sidebar anytime, and automatically hide the right Lyrics sidebar on settings tabs (`Upsampler`, `Multi-Channel`, `EQ`, `Plugins`) so controls never squeeze or wrap.
-- **Larger Now Playing Art & Overhauled EQ**: Enlarged Now Playing album artwork to 224 px, tightened the spectrum well and made Signal Chain details collapsible, replaced tiny vertical EQ sliders with custom tactile 30×14 px hardware faders (double-click to reset), and added a calibrated dB & frequency grid to the EQ response curve.
+    "Sonora v1.2.6 — Compact Atelier R1 Desktop UI";
+pub const CURRENT_RELEASE_NOTES: &str = r###"## Compact Atelier R1 Desktop UI Restored
+- **Restored Compact Hardware Scale**: Reverted the oversized 12 px minimum font floor, enlarged buttons, and bloated spacing from v1.2.5 back to Sonora's crisp, compact Atelier R1 typography (`8.5–10.5 px` monospace labels, `28 / 32 px` controls, `166 px` artwork, `128 px` EQ curve).
+- **Kept the Useful Ergonomics (Compactly Styled)**: Kept the top-bar `LIBRARY` sidebar toggle, automatic hiding of the right Lyrics sidebar on settings tabs (`Upsampler`, `Multi-Channel`, `EQ`, `Plugins`), compact `22×10 px` tactile hardware EQ faders (double-click to reset to `0.0 dB`), and a crisp `8.5 px` calibrated dB & frequency grid on the EQ curve.
+- **Full Security & Signed Updates Preserved**: Keeps all v1.2.5 SHA-256 + Ed25519 minisign update verification, plugin path/symlink confinement, HTTPS-only webhooks, and plugin permission confirmation dialogs.
 "###;
 pub const GITHUB_REPO: &str = "ananasviktor148/sonora";
 pub const GITHUB_RELEASES_API: &str =

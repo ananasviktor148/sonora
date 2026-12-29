@@ -5,7 +5,7 @@
 **Studio-Grade Hi-Res Audio Player for Windows & Android**
 
 [![Rust](https://img.shields.io/badge/Built%20in-Rust%202021-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/Release-v1.2.5-E45224?style=flat-square)](https://github.com/ananasviktor148/sonora/releases)
+[![Version](https://img.shields.io/badge/Release-v1.2.6-E45224?style=flat-square)](https://github.com/ananasviktor148/sonora/releases)
 [![Windows](https://img.shields.io/badge/Windows-x64%20Native-0078D6?style=flat-square&logo=windows)](https://github.com/ananasviktor148/sonora/releases)
 [![Android](https://img.shields.io/badge/Android-ARM64%20API%2026%2B-3DDC84?style=flat-square&logo=android)](https://github.com/ananasviktor148/sonora/releases)
 [![DSD](https://img.shields.io/badge/DSD-DSD64%20%E2%80%93%20DSD512%20%2B%20DoP%20v1.1-E85D04?style=flat-square)](#native-dsd-engine--dop-v11)

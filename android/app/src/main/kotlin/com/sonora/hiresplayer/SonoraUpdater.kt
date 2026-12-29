@@ -75,13 +75,10 @@ object SonoraUpdater {
   const val GITHUB_RELEASES_PAGE = "https://github.com/ananasviktor148/sonora/releases"
   const val AUTO_CHECK_INTERVAL_SECS = 6L * 3600L
 
-  const val CURRENT_RELEASE_TITLE = "Sonora v1.2.5 — Signed Updates, Plugin Security & Desktop UI Readability"
-  const val CURRENT_RELEASE_NOTES = """## Security & Safer Updates
-- **Cryptographically Signed Updates**: Every Android APK and Windows installer is verified fail-closed against a published SHA-256 digest and Ed25519 minisign signature via the shared Rust verifier before staging and again locally before installation.
-- **Plugin Protections**: Confined plugin file paths inside their own folder (blocking traversal and symlink escapes), enforced HTTPS-only webhooks, and added explicit user confirmation dialogs before enabling plugins with native code, commands, or webhooks.
-
-## Windows Desktop UI Overhaul
-- **12 px Minimum Font & Collapsible Sidebars**: Raised all small labels to a 12 px floor, added a `Library` sidebar toggle, auto-hid Lyrics on settings tabs, enlarged Now Playing artwork to 224 px, replaced tiny EQ sliders with tactile hardware faders + calibrated dB grid, and replaced audio jargon with plain-English labels."""
+  const val CURRENT_RELEASE_TITLE = "Sonora v1.2.6 — Compact Atelier R1 Desktop UI"
+  const val CURRENT_RELEASE_NOTES = """## Compact Atelier R1 Desktop UI Restored
+- **Restored Compact Hardware Scale**: Reverted the oversized 12 px minimum font floor and enlarged controls from v1.2.5 back to Sonora's crisp, compact Atelier R1 Desktop scale while keeping the collapsible `LIBRARY` sidebar, auto-hiding Lyrics on settings tabs, compact tactile EQ faders, and calibrated dB/frequency EQ grid.
+- **Security & Signed Updates**: Preserves full SHA-256 + Ed25519 minisign update verification and plugin security protections across Windows and Android."""
 
   private const val PREFS_NAME = "sonora_updater_prefs"
   private const val KEY_AUTO_CHECK = "auto_check_enabled"
@@ -96,9 +93,9 @@ object SonoraUpdater {
   fun installedVersion(context: Context): String {
     return try {
       val info = context.packageManager.getPackageInfo(context.packageName, 0)
-      info.versionName?.trim().takeUnless { it.isNullOrEmpty() } ?: "1.2.5"
+      info.versionName?.trim().takeUnless { it.isNullOrEmpty() } ?: "1.2.6"
     } catch (_: Exception) {
-      "1.2.5"
+      "1.2.6"
     }
   }
 
