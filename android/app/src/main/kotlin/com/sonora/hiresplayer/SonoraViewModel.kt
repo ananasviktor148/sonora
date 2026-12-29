@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -901,9 +902,19 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun installDownloadedApk(apkFile: File, release: AndroidReleaseInfo) {
-    val guidance = SonoraUpdater.launchApkInstaller(appContext, apkFile, release)
-    if (guidance != null) {
-      showSnackbar(guidance)
+    viewModelScope.launch(Dispatchers.IO) {
+      try {
+        SonoraUpdater.verifyStagedApk(apkFile)
+      } catch (e: Exception) {
+        showSnackbar(e.message ?: "UPDATE SIGNATURE CHECK FAILED")
+        return@launch
+      }
+      withContext(Dispatchers.Main) {
+        val guidance = SonoraUpdater.launchApkInstaller(appContext, apkFile, release)
+        if (guidance != null) {
+          showSnackbar(guidance)
+        }
+      }
     }
   }
 

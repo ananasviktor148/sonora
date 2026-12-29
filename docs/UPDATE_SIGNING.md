@@ -44,7 +44,8 @@ build machine that publishes GitHub assets if possible. Put **only** the public
 key into `SONORA_UPDATE_MINISIGN_PUBLIC_KEY`.
 
 ```bash
-minisign -G -p sonora-update.pub -s sonora-update.key
+# Note: minisign 0.13+ defaults to SLH-DSA unless -E is passed for Ed25519
+minisign -G -E -p sonora-update.pub -s sonora-update.key
 ```
 
 The public key line starts with `RW` for Ed25519. Copy that base64 line into
@@ -57,23 +58,17 @@ For each artifact:
 sha256sum Sonora-Setup-X.Y.Z-x64.exe > Sonora-Setup-X.Y.Z-x64.exe.sha256
 sha256sum Sonora-X.Y.Z-arm64.apk > Sonora-X.Y.Z-arm64.apk.sha256
 
-# Detached minisign signature of the artifact itself
-minisign -Sm Sonora-Setup-X.Y.Z-x64.exe -s sonora-update.key
-minisign -Sm Sonora-X.Y.Z-arm64.apk -s sonora-update.key
+# Detached Ed25519 minisign signature of the artifact itself
+minisign -S -m Sonora-Setup-X.Y.Z-x64.exe -s sonora-update.key -x Sonora-Setup-X.Y.Z-x64.exe.minisig
+minisign -S -m Sonora-X.Y.Z-arm64.apk -s sonora-update.key -x Sonora-X.Y.Z-arm64.apk.minisig
 ```
-
-`minisign -Sm <file>` writes `<file>.minisig` next to the artifact.
 
 Upload the installer/APK **and** both sidecars to the GitHub release.
 
 ## Current embedded key
 
-The owner-supplied key currently in source is:
+The production Ed25519 public key currently embedded in `src/update_trust.rs` is:
 
 ```text
-U0xYf3NSxR2N0kRzit1yRDpK6dO1pJSIE2KqHnMjyFxlkfHhAVd/zSLo
+RWQUxSxmLHzLOmQ3jK7dQhyVw5xGNMBj6+cH0XSBmPaRC0zXRpB/Bt1M
 ```
-
-It decodes to 42 bytes, but the algorithm prefix is `SL`, not minisign Ed25519
-`Ed` (normal public keys start with `RW`). Until a corrected key is installed,
-the parse check fails and updates cannot install.

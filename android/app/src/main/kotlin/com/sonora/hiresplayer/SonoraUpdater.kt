@@ -75,12 +75,13 @@ object SonoraUpdater {
   const val GITHUB_RELEASES_PAGE = "https://github.com/ananasviktor148/sonora/releases"
   const val AUTO_CHECK_INTERVAL_SECS = 6L * 3600L
 
-  const val CURRENT_RELEASE_TITLE = "Sonora v1.2.4 — Spacious Mobile UI Overhaul & Breathing Room"
-  const val CURRENT_RELEASE_NOTES = """## Android Mobile UI Overhaul
-- **Open-Canvas Now Playing**: Removed the heavy outer box around the hero deck, enlarged album artwork to 228 dp, widened the transport row around a 64 dp Play/Pause dial with zero colliding borders, and gave the `IN / DSP / OUT` patchbay its own spacious card.
-- **Unified Scrolling Playlists & Roomier Track Rows**: Made Playlists a single smooth-scrolling list so headers scroll away while browsing, streamlined the playlist switcher bar, and moved track durations onto the subtitle line—giving song titles 50+ dp more room.
-- **Streamlined Lyrics Toolbar**: Replaced the multi-row button wall with a crisp 3-action bar (`UPLOAD`, `FETCH`, `EDIT`) plus a collapsible `SYNC & SIZE` panel, opening up much more height and spacing for reading lyrics.
-- **De-Cramped DSP, Plugins & Mix/EQ**: Removed nested bordered boxes inside the 10-Band EQ card, widened EQ vertical faders (62×176 dp) and spectrum/curve plots, refined buttons and chips to sleek 40–42 dp visuals inside full 48 dp touch targets, increased screen margins to 20 dp, and simplified the top bar and mini transport bar with a live progress hairline."""
+  const val CURRENT_RELEASE_TITLE = "Sonora v1.2.5 — Signed Updates, Plugin Security & Desktop UI Readability"
+  const val CURRENT_RELEASE_NOTES = """## Security & Safer Updates
+- **Cryptographically Signed Updates**: Every Android APK and Windows installer is verified fail-closed against a published SHA-256 digest and Ed25519 minisign signature via the shared Rust verifier before staging and again locally before installation.
+- **Plugin Protections**: Confined plugin file paths inside their own folder (blocking traversal and symlink escapes), enforced HTTPS-only webhooks, and added explicit user confirmation dialogs before enabling plugins with native code, commands, or webhooks.
+
+## Windows Desktop UI Overhaul
+- **12 px Minimum Font & Collapsible Sidebars**: Raised all small labels to a 12 px floor, added a `Library` sidebar toggle, auto-hid Lyrics on settings tabs, enlarged Now Playing artwork to 224 px, replaced tiny EQ sliders with tactile hardware faders + calibrated dB grid, and replaced audio jargon with plain-English labels."""
 
   private const val PREFS_NAME = "sonora_updater_prefs"
   private const val KEY_AUTO_CHECK = "auto_check_enabled"
@@ -95,9 +96,9 @@ object SonoraUpdater {
   fun installedVersion(context: Context): String {
     return try {
       val info = context.packageManager.getPackageInfo(context.packageName, 0)
-      info.versionName?.trim().takeUnless { it.isNullOrEmpty() } ?: "1.2.4"
+      info.versionName?.trim().takeUnless { it.isNullOrEmpty() } ?: "1.2.5"
     } catch (_: Exception) {
-      "1.2.4"
+      "1.2.5"
     }
   }
 
@@ -309,7 +310,7 @@ object SonoraUpdater {
     val sizeOk = release.assetSize?.let { f.length() == it } ?: (f.length() > 65_536L)
     if (!(sizeOk && hasZipMagic(f))) return null
     return try {
-      verifyDownloadedApk(f, release)
+      verifyStagedApk(f)
       f
     } catch (_: Exception) {
       null
@@ -325,11 +326,19 @@ object SonoraUpdater {
     if (!isTrustedGitHubUrl(dlUrl)) {
       throw IllegalStateException("Untrusted download URL")
     }
+    // Fail fast before downloading the multi-MB APK if sidecars are missing
+    val shaUrl = release.sha256Url
+      ?: throw IllegalStateException("Release is missing the SHA-256 digest file; refusing to download.")
+    val sigUrl = release.minisigUrl
+      ?: throw IllegalStateException("Release is missing the minisign signature file; refusing to download.")
+
     val safeName = (release.assetName ?: "Sonora-${release.version}-arm64.apk")
       .replace(Regex("[^A-Za-z0-9._-]"), "_")
     val dir = File(context.cacheDir, "updates").apply { mkdirs() }
     val tmpFile = File(dir, "$safeName.part")
     val finalFile = File(dir, safeName)
+    val shaFile = File(dir, "$safeName.sha256")
+    val sigFile = File(dir, "$safeName.minisig")
 
     var currentUrl = dlUrl
     var redirects = 0
@@ -385,12 +394,27 @@ object SonoraUpdater {
         tmpFile.delete()
         throw IllegalStateException("Downloaded APK is corrupted or invalid")
       }
-      verifyDownloadedApk(tmpFile, release)
+      val (shaText, sigText) = try {
+        val s = downloadTrustedSidecar(shaUrl)
+        val g = downloadTrustedSidecar(sigUrl)
+        val err = SonoraNative.nativeVerifyUpdateArtifact(tmpFile.absolutePath, s, g)
+        if (err.isNotEmpty()) {
+          throw IllegalStateException(err)
+        }
+        s to g
+      } catch (t: Throwable) {
+        tmpFile.delete()
+        shaFile.delete()
+        sigFile.delete()
+        throw t
+      }
       if (finalFile.exists()) finalFile.delete()
       if (!tmpFile.renameTo(finalFile)) {
         tmpFile.copyTo(finalFile, overwrite = true)
         tmpFile.delete()
       }
+      shaFile.writeText(shaText, Charsets.UTF_8)
+      sigFile.writeText(sigText, Charsets.UTF_8)
       return finalFile
     } finally {
       conn.disconnect()
@@ -398,7 +422,31 @@ object SonoraUpdater {
   }
 
   /**
-   * Launches Android's system package installer for the downloaded APK.
+   * Verifies a staged local APK against its staged `.sha256` and `.minisig` sidecars (no network I/O).
+   * Safe to call on Dispatchers.IO immediately before launching the Android package installer.
+   */
+  fun verifyStagedApk(apkFile: File) {
+    if (!apkFile.exists()) {
+      throw IllegalStateException("Downloaded APK file is missing. Please download again.")
+    }
+    val shaFile = File(apkFile.parentFile, "${apkFile.name}.sha256")
+    val sigFile = File(apkFile.parentFile, "${apkFile.name}.minisig")
+    if (!shaFile.exists() || shaFile.length() > 64L * 1024L) {
+      throw IllegalStateException("Update SHA-256 digest file is missing or invalid.")
+    }
+    if (!sigFile.exists() || sigFile.length() > 64L * 1024L) {
+      throw IllegalStateException("Update minisign signature file is missing or invalid.")
+    }
+    val shaText = shaFile.readText(Charsets.UTF_8)
+    val sigText = sigFile.readText(Charsets.UTF_8)
+    val err = SonoraNative.nativeVerifyUpdateArtifact(apkFile.absolutePath, shaText, sigText)
+    if (err.isNotEmpty()) {
+      throw IllegalStateException(err)
+    }
+  }
+
+  /**
+   * Launches Android's system package installer for an already-verified staged APK.
    * Returns null on success, or a user-facing guidance message if unknown-apps permission is needed.
    */
   fun launchApkInstaller(context: Context, apkFile: File, release: AndroidReleaseInfo): String? {
@@ -409,12 +457,6 @@ object SonoraUpdater {
         .putString(KEY_PENDING_TITLE, release.title)
         .putString(KEY_PENDING_BODY, release.notes)
         .apply()
-    }
-
-    try {
-      verifyDownloadedApk(apkFile, release)
-    } catch (e: Exception) {
-      return e.message ?: "UPDATE SIGNATURE CHECK FAILED"
     }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -457,22 +499,10 @@ object SonoraUpdater {
     else -> "$bytes B"
   }
 
-  private fun verifyDownloadedApk(apkFile: File, release: AndroidReleaseInfo) {
-    val shaUrl = release.sha256Url
-      ?: throw IllegalStateException("Release is missing the SHA-256 digest file; refusing to install.")
-    val sigUrl = release.minisigUrl
-      ?: throw IllegalStateException("Release is missing the minisign signature file; refusing to install.")
-    val shaText = downloadTrustedSidecar(shaUrl)
-    val sigText = downloadTrustedSidecar(sigUrl)
-    val err = SonoraNative.nativeVerifyUpdateArtifact(apkFile.absolutePath, shaText, sigText)
-    if (err.isNotEmpty()) {
-      throw IllegalStateException(err)
-    }
-  }
-
   private fun downloadTrustedSidecar(url: String): String {
     var currentUrl = url
     var redirects = 0
+    val maxBytes = 64 * 1024
     while (true) {
       if (!isTrustedGitHubUrl(currentUrl)) {
         throw IllegalStateException("Untrusted update sidecar URL")
@@ -495,11 +525,19 @@ object SonoraUpdater {
         if (code !in 200..299) {
           throw IllegalStateException("Sidecar download failed (HTTP $code)")
         }
-        val bytes = conn.inputStream.use { it.readBytes() }
-        if (bytes.size > 64 * 1024) {
-          throw IllegalStateException("Update sidecar file is too large")
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        conn.inputStream.use { inp ->
+          while (true) {
+            val n = inp.read(buf)
+            if (n <= 0) break
+            out.write(buf, 0, n)
+            if (out.size() > maxBytes) {
+              throw IllegalStateException("Update sidecar file is too large")
+            }
+          }
         }
-        return bytes.toString(Charsets.UTF_8)
+        return out.toByteArray().toString(Charsets.UTF_8)
       } finally {
         conn.disconnect()
       }

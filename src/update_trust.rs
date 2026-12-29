@@ -10,16 +10,12 @@ use std::path::Path;
 use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
 
-/// Official minisign public key used to verify Sonora release artifacts.
+/// Official minisign Ed25519 public key used to verify Sonora release artifacts.
 ///
 /// Shared by the desktop updater and the Android JNI verifier so the key can be
-/// replaced in one place. The value currently embedded is the owner-supplied
-/// string. It is 42 decoded bytes, but the algorithm prefix is `SL` rather than
-/// the usual minisign Ed25519 prefix `Ed` (keys that start with `RW`). Until a
-/// corrected key is installed, signature verification fails closed and updates
-/// will not install.
+/// replaced in one place. Never embed a private key.
 pub const SONORA_UPDATE_MINISIGN_PUBLIC_KEY: &str =
-    "U0xYf3NSxR2N0kRzit1yRDpK6dO1pJSIE2KqHnMjyFxlkfHhAVd/zSLo";
+    "RWQUxSxmLHzLOmQ3jK7dQhyVw5xGNMBj6+cH0XSBmPaRC0zXRpB/Bt1M";
 
 /// Maximum accepted size of a published `.sha256` or `.minisig` sidecar.
 pub const MAX_SIDECAR_BYTES: usize = 64 * 1024;
@@ -174,9 +170,8 @@ mod tests {
 
     #[test]
     fn embedded_minisign_public_key_parses() {
-        parse_minisign_public_key(SONORA_UPDATE_MINISIGN_PUBLIC_KEY).expect(
-            "embedded production minisign public key must parse; the owner-supplied key is expected to fail until a corrected RW... Ed25519 key is installed",
-        );
+        parse_minisign_public_key(SONORA_UPDATE_MINISIGN_PUBLIC_KEY)
+            .expect("embedded production minisign Ed25519 public key must parse");
     }
 
     #[test]
@@ -236,10 +231,10 @@ mod tests {
     }
 
     #[test]
-    fn production_key_constant_is_the_owner_supplied_value() {
+    fn production_key_constant_is_valid_and_distinct_from_test_fixture() {
         assert_eq!(
             SONORA_UPDATE_MINISIGN_PUBLIC_KEY,
-            "U0xYf3NSxR2N0kRzit1yRDpK6dO1pJSIE2KqHnMjyFxlkfHhAVd/zSLo"
+            "RWQUxSxmLHzLOmQ3jK7dQhyVw5xGNMBj6+cH0XSBmPaRC0zXRpB/Bt1M"
         );
         assert_ne!(
             SONORA_UPDATE_MINISIGN_PUBLIC_KEY,

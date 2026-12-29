@@ -2699,7 +2699,8 @@ fn canonicalize_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// Resolve `raw` inside `plugin_folder`, rejecting absolute paths, `..`, and symlink escapes.
+/// Resolve `raw` inside `plugin_folder`, rejecting absolute paths, `..`, and symlink escapes
+/// (including dangling symlinks that `Path::exists()` would miss).
 fn confine_plugin_path(
     plugin_folder: &Path,
     raw: &str,
@@ -2714,6 +2715,25 @@ fn confine_plugin_path(
         .canonicalize()
         .map_err(|e| format!("Could not resolve plugin folder: {}", e))?;
     let joined = plugin_folder.join(trimmed);
+
+    // Reject any symlink along the relative path (including a dangling target symlink)
+    // before falling back to lexical/ancestor checks.
+    let mut walk = plugin_folder.to_path_buf();
+    for component in Path::new(trimmed).components() {
+        if let Component::Normal(seg) = component {
+            walk.push(seg);
+            if let Ok(meta) = fs::symlink_metadata(&walk) {
+                if meta.file_type().is_symlink() {
+                    match walk.canonicalize() {
+                        Ok(resolved) if path_is_within(&resolved, &root) => {}
+                        _ => {
+                            return Err("Path resolves outside the plugin folder.".into());
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if joined.exists() {
         let resolved = joined
@@ -2976,6 +2996,19 @@ mod tests {
         let err = confine_plugin_path(&plugin, "linked.dll", PathConfineMode::ExistingOrLexical)
             .expect_err("symlink escape must be rejected");
         assert!(err.contains("outside"), "unexpected error: {}", err);
+
+        // Also test a dangling symlink pointing outside the plugin folder for Write mode
+        let outside_nonexistent = dir.join("dangling_outside.txt");
+        let dangling_link = plugin.join("now_playing.txt");
+        #[cfg(windows)]
+        let d_linked = std::os::windows::fs::symlink_file(&outside_nonexistent, &dangling_link);
+        #[cfg(not(windows))]
+        let d_linked = std::os::unix::fs::symlink(&outside_nonexistent, &dangling_link);
+        if d_linked.is_ok() {
+            let derr = confine_plugin_path(&plugin, "now_playing.txt", PathConfineMode::Write)
+                .expect_err("dangling symlink escape must be rejected");
+            assert!(derr.contains("outside"), "unexpected error: {}", derr);
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -203,8 +203,8 @@ fn on_status_danger() -> egui::Color32 {
 // Geometry & Control Metrics (Atelier R1 Tactile Hardware)
 const RADIUS_CONTROL: u8 = 6;
 const RADIUS_PANEL: u8 = 10;
-const CONTROL_H_COMPACT: f32 = 28.0;
-const CONTROL_H_STD: f32 = 32.0;
+const CONTROL_H_COMPACT: f32 = 30.0;
+const CONTROL_H_STD: f32 = 34.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EqBandSelection {
@@ -287,8 +287,10 @@ pub struct AudioPlayerApp {
     playlist_name_buf: String,
     search_query: String,
     active_tab: CenterTab,
+    show_library_panel: bool,
     show_lyrics_panel: bool,
     show_lyrics_tools: bool,
+    show_signal_chain: bool,
     reduced_motion: bool,
 
     // Playback state cache
@@ -455,8 +457,10 @@ impl AudioPlayerApp {
             playlist_name_buf: String::new(),
             search_query: String::new(),
             active_tab: initial_tab,
-            show_lyrics_panel: true,
+            show_library_panel: true,
+            show_lyrics_panel: false,
             show_lyrics_tools: false,
+            show_signal_chain: false,
             reduced_motion,
             status: PlaybackStatus::default(),
             track_info: None,
@@ -2028,8 +2032,10 @@ impl eframe::App for AudioPlayerApp {
         self.render_window_title_bar(ctx);
         self.render_top_bar(ctx);
         self.render_bottom_transport(ctx);
-        self.render_playlist_sidebar(ctx);
-        if self.show_lyrics_panel {
+        if self.show_library_panel {
+            self.render_playlist_sidebar(ctx);
+        }
+        if self.show_lyrics_panel && self.active_tab == CenterTab::NowPlaying {
             self.render_lyrics_panel(ctx);
         }
         self.render_center_stage(ctx);
@@ -2084,7 +2090,7 @@ impl eframe::App for AudioPlayerApp {
                 screen.center() + egui::vec2(0.0, 16.0),
                 egui::Align2::CENTER_CENTER,
                 "FLAC · DSF · DFF · WAV · ALAC · OPUS · WV · APE · M3U · M3U8 · LRC · SRT · TXT",
-                egui::FontId::monospace(11.0),
+                egui::FontId::monospace(12.0),
                 accent_signal(),
             );
         }
@@ -2467,7 +2473,7 @@ impl AudioPlayerApp {
                         );
                         ui.label(
                             egui::RichText::new("ATELIER R1")
-                                .size(10.0)
+                                .size(12.0)
                                 .monospace()
                                 .color(text_muted()),
                         );
@@ -2527,12 +2533,12 @@ impl AudioPlayerApp {
                         let ver_resp = ui.add(
                             egui::Button::new(
                                 egui::RichText::new(ver_lbl)
-                                    .size(9.5)
+                                    .size(12.0)
                                     .monospace()
                                     .strong()
                                     .color(ver_col),
                             )
-                            .min_size(egui::vec2(0.0, 20.0))
+                            .min_size(egui::vec2(0.0, 24.0))
                             .fill(if ver_hi {
                                 blend_tint(bg_control(), ver_col, 0.14)
                             } else {
@@ -2564,18 +2570,20 @@ impl AudioPlayerApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
 
-                        // Cohesive subtle Lyrics toggle
+                        // Lyrics toggle (shown on Playing tab so settings tabs stay wide)
+                        let lyrics_active =
+                            self.show_lyrics_panel && self.active_tab == CenterTab::NowPlaying;
                         let lyrics_tip = self
                             .config
                             .hotkeys
-                            .tooltip_with_hotkey("Toggle Lyrics panel", HotkeyAction::ToggleLyrics);
+                            .tooltip_with_hotkey("Toggle Lyrics panel (Playing tab)", HotkeyAction::ToggleLyrics);
                         if self
                             .toolbar_toggle_button(
                                 ui,
                                 UiIcon::Lyrics,
-                                "LYRICS",
-                                self.show_lyrics_panel,
-                                if self.show_lyrics_panel {
+                                "Lyrics",
+                                lyrics_active,
+                                if lyrics_active {
                                     Some(status_active())
                                 } else {
                                     None
@@ -2584,7 +2592,25 @@ impl AudioPlayerApp {
                             )
                             .clicked()
                         {
-                            self.show_lyrics_panel = !self.show_lyrics_panel;
+                            if self.active_tab != CenterTab::NowPlaying {
+                                self.active_tab = CenterTab::NowPlaying;
+                                self.show_lyrics_panel = true;
+                            } else {
+                                self.show_lyrics_panel = !self.show_lyrics_panel;
+                            }
+                        }
+
+                        // Collapsible Left Library Sidebar toggle
+                        if toggle_chip(
+                            ui,
+                            "Library",
+                            self.show_library_panel,
+                            accent_signal(),
+                        )
+                        .on_hover_text("Show or hide the Playlists & Track Library sidebar")
+                        .clicked()
+                        {
+                            self.show_library_panel = !self.show_library_panel;
                         }
 
                         // Atelier R1 Live Theme Mode Pill (AUTO / LIGHT / DARK)
@@ -2730,7 +2756,7 @@ impl AudioPlayerApp {
                                 } else {
                                     format!("OUT · {}", display_name)
                                 })
-                                .size(10.5)
+                                .size(12.0)
                                 .monospace()
                                 .color(if disconnected {
                                     status_warn()
@@ -2753,7 +2779,7 @@ impl AudioPlayerApp {
                                 if devices.is_empty() {
                                     ui.label(
                                         egui::RichText::new("No audio output devices detected")
-                                            .size(11.0)
+                                            .size(12.0)
                                             .color(status_warn()),
                                     );
                                 }
@@ -2806,7 +2832,7 @@ impl AudioPlayerApp {
     ) -> egui::Response {
         let galley = ui.painter().layout_no_wrap(
             label.to_string(),
-            egui::FontId::monospace(10.5),
+            egui::FontId::monospace(12.0),
             if active { text_primary() } else { text_secondary() },
         );
         let dot_w = if dot_accent.is_some() { 10.0 } else { 0.0 };
@@ -3102,7 +3128,7 @@ impl AudioPlayerApp {
                                         badge_r.center(),
                                         egui::Align2::CENTER_CENTER,
                                         badge_txt,
-                                        egui::FontId::monospace(9.5),
+                                        egui::FontId::monospace(12.0),
                                         if is_active { bg_card() } else { text_muted() },
                                     );
                                     if row_resp.hovered() {
@@ -3130,7 +3156,7 @@ impl AudioPlayerApp {
                                     egui::vec2(half_w, CONTROL_H_COMPACT),
                                     egui::Button::new(
                                         egui::RichText::new("+ FILES")
-                                            .size(10.5)
+                                            .size(12.0)
                                             .monospace()
                                             .strong()
                                             .color(text_primary()),
@@ -3154,7 +3180,7 @@ impl AudioPlayerApp {
                                     egui::vec2(half_w, CONTROL_H_COMPACT),
                                     egui::Button::new(
                                         egui::RichText::new("+ FOLDER")
-                                            .size(10.5)
+                                            .size(12.0)
                                             .monospace()
                                             .strong()
                                             .color(text_primary()),
@@ -3221,7 +3247,7 @@ impl AudioPlayerApp {
                                     ui.checkbox(
                                         copy_current,
                                         egui::RichText::new("Copy tracks from current playlist")
-                                            .size(11.0)
+                                            .size(12.0)
                                             .color(text_secondary()),
                                     );
                                 }
@@ -3375,7 +3401,7 @@ impl AudioPlayerApp {
                     };
                     ui.label(
                         egui::RichText::new(summary_txt)
-                            .size(10.0)
+                            .size(12.0)
                             .monospace()
                             .color(text_muted()),
                     );
@@ -3476,7 +3502,7 @@ impl AudioPlayerApp {
                                     .show(ui, |ui| {
                                         ui.label(
                                             egui::RichText::new("/")
-                                                .size(9.5)
+                                                .size(12.0)
                                                 .monospace()
                                                 .color(text_muted()),
                                         );
@@ -3561,7 +3587,7 @@ impl AudioPlayerApp {
                                         "UP NEXT · {}",
                                         self.up_next_queue.len()
                                     ))
-                                    .size(9.5)
+                                    .size(12.0)
                                     .monospace()
                                     .strong()
                                     .color(accent_signal()),
@@ -3573,7 +3599,7 @@ impl AudioPlayerApp {
                                             .add(
                                                 egui::Button::new(
                                                     egui::RichText::new("CLEAR")
-                                                        .size(9.0)
+                                                        .size(12.0)
                                                         .monospace()
                                                         .color(text_muted()),
                                                 )
@@ -3599,7 +3625,7 @@ impl AudioPlayerApp {
                                             ui.spacing_mut().item_spacing.x = 6.0;
                                             ui.label(
                                                 egui::RichText::new(format!("#{}", qi + 1))
-                                                    .size(9.5)
+                                                    .size(12.0)
                                                     .monospace()
                                                     .strong()
                                                     .color(accent_signal()),
@@ -3611,7 +3637,7 @@ impl AudioPlayerApp {
                                                             &item.entry.title,
                                                             q_chars,
                                                         ))
-                                                        .size(11.0)
+                                                        .size(12.0)
                                                         .color(text_primary()),
                                                     )
                                                     .frame(false),
@@ -3770,7 +3796,7 @@ impl AudioPlayerApp {
                                         egui::vec2(22.0, 16.0),
                                         egui::Label::new(
                                             egui::RichText::new(format!("{:02}", idx + 1))
-                                                .size(10.5)
+                                                .size(12.0)
                                                 .monospace()
                                                 .color(num_col),
                                         ),
@@ -3802,14 +3828,14 @@ impl AudioPlayerApp {
                                                     &entry.artist,
                                                     artist_chars,
                                                 ))
-                                                .size(11.0)
+                                                .size(12.0)
                                                 .color(text_secondary()),
                                             );
                                         }
                                         // Compact neutral monospace format badge (painted cleanly, never overflows row)
                                         let spec_galley = ui.painter().layout_no_wrap(
                                             entry.spec_code(),
-                                            egui::FontId::monospace(9.0),
+                                            egui::FontId::monospace(12.0),
                                             text_muted(),
                                         );
                                         let badge_sz = spec_galley.size() + egui::vec2(8.0, 3.0);
@@ -3841,7 +3867,7 @@ impl AudioPlayerApp {
                                         if entry.duration > 0.0 {
                                             ui.label(
                                                 egui::RichText::new(format_time(entry.duration))
-                                                    .size(10.5)
+                                                    .size(12.0)
                                                     .monospace()
                                                     .color(text_muted()),
                                             );
@@ -3853,7 +3879,7 @@ impl AudioPlayerApp {
                                         if let Some(qpos) = queued_pos {
                                             let badge_btn = egui::Button::new(
                                                 egui::RichText::new(format!("#{}", qpos + 1))
-                                                    .size(9.0)
+                                                    .size(12.0)
                                                     .monospace()
                                                     .strong()
                                                     .color(accent_signal()),
@@ -3872,7 +3898,7 @@ impl AudioPlayerApp {
                                         } else if hovered && !is_cur {
                                             let next_btn = egui::Button::new(
                                                 egui::RichText::new("NEXT")
-                                                    .size(9.0)
+                                                    .size(12.0)
                                                     .monospace()
                                                     .strong()
                                                     .color(text_primary()),
@@ -4099,7 +4125,7 @@ impl AudioPlayerApp {
                         let max_src_chars = (avail_for_src / 6.2).clamp(8.0, 22.0) as usize;
                         ui.label(
                             egui::RichText::new(truncate_str(&clean_src, max_src_chars))
-                                .size(10.0)
+                                .size(12.0)
                                 .monospace()
                                 .color(status_col),
                         )
@@ -4138,7 +4164,7 @@ impl AudioPlayerApp {
                                     } else {
                                         "FOLLOW"
                                     })
-                                    .size(9.5)
+                                    .size(12.0)
                                     .monospace()
                                     .strong()
                                     .color(if following {
@@ -4227,7 +4253,7 @@ impl AudioPlayerApp {
                                 }
                                 ui.menu_button(
                                     egui::RichText::new("SAVE ▾")
-                                        .size(10.0)
+                                        .size(12.0)
                                         .monospace()
                                         .strong()
                                         .color(text_primary()),
@@ -4269,7 +4295,7 @@ impl AudioPlayerApp {
                                         "{:.0}pt",
                                         self.config.lyrics_font_size
                                     ))
-                                    .size(10.0)
+                                    .size(12.0)
                                     .monospace()
                                     .color(text_secondary()),
                                 );
@@ -4297,7 +4323,7 @@ impl AudioPlayerApp {
                                             "{:+.2}s",
                                             self.lyrics_offset_ms as f64 / 1000.0
                                         ))
-                                        .size(10.0)
+                                        .size(12.0)
                                         .monospace()
                                         .color(text_primary()),
                                     );
@@ -4349,7 +4375,7 @@ impl AudioPlayerApp {
                                     egui::RichText::new(
                                         "Supports time-synced .lrc, .srt, .vtt, and plain .txt files. Drop a file anywhere onto Sonora.",
                                     )
-                                    .size(11.5)
+                                    .size(12.0)
                                     .color(text_muted()),
                                 )
                                 .wrap(),
@@ -4427,14 +4453,14 @@ impl AudioPlayerApp {
                                     egui::pos2(btn_r.left() + 30.0, btn_r.center().y),
                                     egui::Align2::LEFT_CENTER,
                                     "Jump to current",
-                                    egui::FontId::monospace(10.5),
+                                    egui::FontId::monospace(12.0),
                                     text_primary(),
                                 );
                                 p.text(
                                     egui::pos2(btn_r.right() - 10.0, btn_r.center().y),
                                     egui::Align2::RIGHT_CENTER,
                                     format_time(self.status.position),
-                                    egui::FontId::monospace(10.0),
+                                    egui::FontId::monospace(12.0),
                                     accent_signal(),
                                 );
                                 if hov {
@@ -4530,7 +4556,7 @@ impl AudioPlayerApp {
                                                             egui::RichText::new(format_time(
                                                                 line.time_secs,
                                                             ))
-                                                            .size(10.0)
+                                                            .size(12.0)
                                                             .monospace()
                                                             .color(if is_active {
                                                                 accent_signal()
@@ -4659,7 +4685,7 @@ impl AudioPlayerApp {
                         egui::RichText::new(
                             "Edit plain or [mm:ss.xx] LRC lyrics. Use STAMP while playing to sync lines.",
                         )
-                        .size(11.5)
+                        .size(12.0)
                         .color(text_secondary()),
                     )
                     .wrap(),
@@ -4741,7 +4767,7 @@ impl AudioPlayerApp {
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(err)
-                                        .size(11.0)
+                                        .size(12.0)
                                         .monospace()
                                         .color(status_danger()),
                                 )
@@ -4771,7 +4797,7 @@ impl AudioPlayerApp {
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(&toast.text)
-                                            .size(10.5)
+                                            .size(12.0)
                                             .monospace()
                                             .color(text_primary()),
                                     )
@@ -4860,7 +4886,7 @@ impl AudioPlayerApp {
                                     ui.label(egui::RichText::new("●").size(8.5).color(accent));
                                     ui.label(
                                         egui::RichText::new(headline)
-                                            .size(10.5)
+                                            .size(12.0)
                                             .monospace()
                                             .strong()
                                             .color(text_primary()),
@@ -5018,14 +5044,14 @@ impl AudioPlayerApp {
                 ui.spacing_mut().item_spacing.x = SPACE_XS;
                 ui.label(
                     egui::RichText::new(format!("PLATE {:02}", plate_num))
-                        .size(10.0)
+                        .size(12.0)
                         .monospace()
                         .color(text_muted()),
                 );
                 if demo_spec_for_path(&info.file_path).is_some() {
                     ui.label(
                         egui::RichText::new("· STUDIO REF")
-                            .size(10.0)
+                            .size(12.0)
                             .monospace()
                             .color(text_secondary()),
                     );
@@ -5064,9 +5090,8 @@ impl AudioPlayerApp {
                         }
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(info.album.to_uppercase())
-                                    .size(10.5)
-                                    .monospace()
+                                egui::RichText::new(&info.album)
+                                    .size(12.5)
                                     .color(text_muted()),
                             )
                             .wrap(),
@@ -5232,7 +5257,7 @@ impl AudioPlayerApp {
                                 |ui| {
                                     ui.label(
                                         egui::RichText::new("IN")
-                                            .size(9.5)
+                                            .size(12.0)
                                             .monospace()
                                             .strong()
                                             .color(text_muted()),
@@ -5246,7 +5271,7 @@ impl AudioPlayerApp {
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(&in_summary)
-                                            .size(10.5)
+                                            .size(12.0)
                                             .monospace()
                                             .color(text_primary()),
                                     )
@@ -5264,7 +5289,7 @@ impl AudioPlayerApp {
                                 |ui| {
                                     ui.label(
                                         egui::RichText::new("DSP")
-                                            .size(9.5)
+                                            .size(12.0)
                                             .monospace()
                                             .strong()
                                             .color(text_muted()),
@@ -5280,14 +5305,14 @@ impl AudioPlayerApp {
                                         if i > 0 {
                                             ui.label(
                                                 egui::RichText::new("·")
-                                                    .size(10.0)
+                                                    .size(12.0)
                                                     .monospace()
                                                     .color(text_muted()),
                                             );
                                         }
                                         ui.label(
                                             egui::RichText::new(seg)
-                                                .size(10.5)
+                                                .size(12.0)
                                                 .monospace()
                                                 .strong()
                                                 .color(*col),
@@ -5306,7 +5331,7 @@ impl AudioPlayerApp {
                                 |ui| {
                                     ui.label(
                                         egui::RichText::new("OUT")
-                                            .size(9.5)
+                                            .size(12.0)
                                             .monospace()
                                             .strong()
                                             .color(text_muted()),
@@ -5320,7 +5345,7 @@ impl AudioPlayerApp {
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(&out_summary)
-                                            .size(10.5)
+                                            .size(12.0)
                                             .monospace()
                                             .color(if self.status.rate_clamped {
                                                 status_warn()
@@ -5521,27 +5546,27 @@ impl AudioPlayerApp {
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 if let Some(info) = self.track_info.clone() {
-                    let narrow_center = ui.available_width() < 540.0;
+                    let narrow_center = ui.available_width() < 560.0;
 
                     if narrow_center {
                         ui.vertical_centered(|ui| {
-                            self.render_artwork_plate(ui, &info, 154.0);
+                            self.render_artwork_plate(ui, &info, 204.0);
                         });
                         ui.add_space(SPACE_MD);
                         self.render_track_hero_details(ui, &info);
                     } else {
                         ui.horizontal_top(|ui| {
-                            self.render_artwork_plate(ui, &info, 166.0);
-                            ui.add_space(18.0);
+                            self.render_artwork_plate(ui, &info, 224.0);
+                            ui.add_space(20.0);
                             self.render_track_hero_details(ui, &info);
                         });
                     }
 
                     ui.add_space(SPACE_MD);
 
-                    // 01 / Atelier R1 Real-Time Spectrum Analyzer (Ink Curve)
-                    swiss_module(ui, "01", "SPECTRUM ANALYZER · 2048-PT FFT", |ui| {
-                        self.paint_spectrum_analyzer(ui, 152.0);
+                    // 01 / Atelier R1 Real-Time Spectrum Analyzer (compact, balanced proportions)
+                    swiss_module(ui, "01", "Spectrum Analyzer · 2048-pt FFT", |ui| {
+                        self.paint_spectrum_analyzer(ui, 118.0);
                     });
 
                     ui.add_space(SPACE_MD);
@@ -5591,61 +5616,70 @@ impl AudioPlayerApp {
 
                     ui.add_space(SPACE_MD);
 
-                    // 03 / Detailed Audio Signal Chain (below the fold, scrollable with fade mask)
+                    // 03 / Collapsible Audio Signal Chain (keeps Now Playing focused on art & meters)
                     if !self.status.signal_path.stages.is_empty() {
-                        swiss_module(ui, "03", "AUDIO SIGNAL CHAIN", |ui| {
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 6.0;
-                                for stage in &self.status.signal_path.stages {
-                                    let dot_col = if stage.lossless {
-                                        status_active()
-                                    } else {
-                                        status_warn()
-                                    };
-                                    ui.horizontal_top(|ui| {
-                                        ui.spacing_mut().item_spacing.x = SPACE_SM;
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(14.0, 18.0),
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    egui::RichText::new("■")
-                                                        .size(8.0)
-                                                        .color(dot_col),
-                                                );
-                                            },
-                                        );
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(132.0, 18.0),
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    egui::RichText::new(stage.title.to_uppercase())
-                                                        .size(10.5)
-                                                        .strong()
-                                                        .monospace()
-                                                        .color(text_primary()),
-                                                );
-                                            },
-                                        );
-                                        let rw = ui.available_width().max(40.0);
-                                        ui.vertical(|ui| {
-                                            ui.set_width(rw);
-                                            ui.set_max_width(rw);
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(&stage.detail)
-                                                        .size(11.0)
-                                                        .monospace()
-                                                        .color(text_secondary()),
-                                                )
-                                                .wrap(),
+                        let chain_lbl = if self.show_signal_chain {
+                            "▾ Hide Signal Chain Details"
+                        } else {
+                            "▸ Show Signal Chain Details"
+                        };
+                        if secondary_button(ui, chain_lbl, None).clicked() {
+                            self.show_signal_chain = !self.show_signal_chain;
+                        }
+                        if self.show_signal_chain {
+                            ui.add_space(SPACE_SM);
+                            swiss_module(ui, "03", "Audio Signal Chain", |ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 8.0;
+                                    for stage in &self.status.signal_path.stages {
+                                        let dot_col = if stage.lossless {
+                                            status_active()
+                                        } else {
+                                            status_warn()
+                                        };
+                                        ui.horizontal_top(|ui| {
+                                            ui.spacing_mut().item_spacing.x = SPACE_SM;
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(14.0, 20.0),
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("■")
+                                                            .size(10.0)
+                                                            .color(dot_col),
+                                                    );
+                                                },
                                             );
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(150.0, 20.0),
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(&stage.title)
+                                                            .size(12.0)
+                                                            .strong()
+                                                            .color(text_primary()),
+                                                    );
+                                                },
+                                            );
+                                            let rw = ui.available_width().max(40.0);
+                                            ui.vertical(|ui| {
+                                                ui.set_width(rw);
+                                                ui.set_max_width(rw);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(&stage.detail)
+                                                            .size(12.0)
+                                                            .color(text_secondary()),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            });
                                         });
-                                    });
-                                }
+                                    }
+                                });
                             });
-                        });
+                        }
                     }
                     ui.add_space(20.0);
                 } else {
@@ -5667,7 +5701,7 @@ impl AudioPlayerApp {
                                 } else {
                                     "ENGINE READY · SYMPHONIA NATIVE PCM + NATIVE DSD (DSF/DFF)"
                                 })
-                                .size(10.5)
+                                .size(12.0)
                                 .monospace()
                                 .color(status_active()),
                             )
@@ -5704,7 +5738,7 @@ impl AudioPlayerApp {
     }
 
     fn render_upsampler_dsd_tab(&mut self, ui: &mut egui::Ui) {
-        const DSP_LBL_W: f32 = 118.0;
+        const DSP_LBL_W: f32 = 138.0;
         let scroll_out = egui::ScrollArea::vertical()
             .id_salt("upsampler_dsd_scroll")
             .auto_shrink([false; 2])
@@ -5725,7 +5759,7 @@ impl AudioPlayerApp {
                     let profiles = [
                         (
                             "Bit-Perfect",
-                            "PURIST",
+                            "ORIGINAL",
                             "Original studio file straight to your DAC with zero resampling.",
                             is_bitperfect,
                             0u8,
@@ -5740,7 +5774,7 @@ impl AudioPlayerApp {
                         (
                             "Studio Max",
                             "384 KHZ",
-                            "Reference 384 kHz filter, 352.8 kHz DXD for DSD, and song leveling.",
+                            "Reference 384 kHz upsampling, 352.8 kHz DSD conversion, and song leveling.",
                             is_studio,
                             2u8,
                         ),
@@ -5797,7 +5831,7 @@ impl AudioPlayerApp {
                                         ui.add(
                                             egui::Label::new(
                                                 egui::RichText::new(desc)
-                                                    .size(11.0)
+                                                    .size(12.0)
                                                     .color(text_secondary()),
                                             )
                                             .wrap(),
@@ -5949,13 +5983,13 @@ impl AudioPlayerApp {
                                 "Plays every track at its raw mastered loudness."
                             }
                             AutoVolumeMode::Song => {
-                                "Automatically evens out quiet and loud songs (ITU-R BS.1770-4)."
+                                "Automatically evens out quiet and loud songs using broadcast loudness leveling."
                             }
                             AutoVolumeMode::Album => {
                                 "Levels albums while preserving soft/loud track contrasts."
                             }
                         };
-                        ui.label(egui::RichText::new(help).size(11.0).color(text_muted()));
+                        ui.label(egui::RichText::new(help).size(12.0).color(text_muted()));
                     });
 
                     ui.add_space(SPACE_SM);
@@ -6036,7 +6070,7 @@ impl AudioPlayerApp {
                             };
                             ui.label(
                                 egui::RichText::new(excl_help)
-                                    .size(11.0)
+                                    .size(12.0)
                                     .color(text_muted()),
                             );
                         });
@@ -6319,7 +6353,7 @@ impl AudioPlayerApp {
                 swiss_module(
                     ui,
                     "01",
-                    "MULTI-CHANNEL ROUTING & ITU-R BS.775 DOWNMIX MATRIX",
+                    "Speaker & Headphone Mixing · Surround to Stereo",
                     |ui| {
                         ui.add(
                             egui::Label::new(
@@ -6495,7 +6529,7 @@ impl AudioPlayerApp {
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(
-                                    "64-bit psychoacoustic stereo-to-surround upmixer with constant-power Mid/Side center extraction, 24 dB/oct Linkwitz-Riley LFE crossover, and decorrelated Haas surrounds.",
+                                    "Expands stereo tracks into a wider 4.0, 5.1, or 7.1 surround stage with clean center vocals, dedicated subwoofer bass split, and natural room depth.",
                                 )
                                 .size(12.5)
                                 .color(text_secondary()),
@@ -6581,7 +6615,7 @@ impl AudioPlayerApp {
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(hint_text)
-                                        .size(11.0)
+                                        .size(12.0)
                                         .monospace()
                                         .color(hint_col),
                                 )
@@ -6682,7 +6716,7 @@ impl AudioPlayerApp {
                                         .fixed_decimals(1),
                                     )
                                     .on_hover_text(
-                                        "Haas precedence delay separating rear ambience from fronts",
+                                        "Subtle rear-channel room delay for a wider soundstage",
                                     )
                                     .changed()
                                 {
@@ -6781,7 +6815,7 @@ impl AudioPlayerApp {
                                                             "CH {:02}",
                                                             ch + 1
                                                         ))
-                                                        .size(9.0)
+                                                        .size(12.0)
                                                         .monospace()
                                                         .color(text_muted()),
                                                     );
@@ -6809,7 +6843,7 @@ impl AudioPlayerApp {
                                                         } else {
                                                             format!("{:.0}dB", db)
                                                         })
-                                                        .size(10.0)
+                                                        .size(12.0)
                                                         .monospace()
                                                         .color(text_muted()),
                                                     );
@@ -6937,21 +6971,21 @@ impl AudioPlayerApp {
                             self.show_toast("COPIED EQ TO COMPARE SLOT", false);
                         }
 
-                        // Peace Prevent Clipping (Auto-Preamp) — fixed width prevents neighbor shift
+                        // Auto-Limit (Prevents distortion when boosting EQ) — fixed width prevents neighbor shift
                         let noclip_lbl = if self.config.eq.prevent_clipping {
-                            "NO-CLIP ON"
+                            "Auto-Limit On"
                         } else {
-                            "NO-CLIP OFF"
+                            "Auto-Limit Off"
                         };
                         if toggle_chip_fixed(
                             ui,
                             noclip_lbl,
                             self.config.eq.prevent_clipping,
                             status_active(),
-                            96.0,
+                            124.0,
                         )
                         .on_hover_text(
-                            "Peace Prevent Clipping: automatically trims preamp from true biquad magnitude peak",
+                            "Automatically trims preamp when EQ boosts exceed 0 dB to prevent distortion",
                         )
                         .clicked()
                         {
@@ -6960,7 +6994,7 @@ impl AudioPlayerApp {
                         }
 
                         // Equalizer APO / AutoEQ .txt Import & Export Modal
-                        if secondary_button(ui, "APO .TXT", None)
+                        if secondary_button(ui, "APO .txt", None)
                             .on_hover_text("Import or export Equalizer APO / Peace / AutoEQ .txt config")
                             .clicked()
                         {
@@ -6968,7 +7002,7 @@ impl AudioPlayerApp {
                             self.show_apo_modal = true;
                         }
 
-                        if secondary_button(ui, "FLAT", None).clicked() {
+                        if secondary_button(ui, "Reset Flat", None).clicked() {
                             self.config.eq.preamp_db = 0.0;
                             self.config.eq.bands_db = [0.0; 10];
                             for b in &mut self.config.eq.custom_bands {
@@ -6981,8 +7015,8 @@ impl AudioPlayerApp {
 
                     ui.add_space(SPACE_SM);
 
-                    // ── True Analytical Biquad Magnitude Curve (20 Hz – 20 kHz) ──
-                    self.paint_eq_response_curve(ui, 128.0);
+                    // ── True Analytical Biquad Magnitude Curve (20 Hz – 20 kHz, with dB Grid) ──
+                    self.paint_eq_response_curve(ui, 164.0);
 
                     ui.add_space(SPACE_SM);
 
@@ -7104,7 +7138,7 @@ impl AudioPlayerApp {
                         }
                     }
 
-                    // ── Full-Width Slider Console (Preamp + 10 Core Bands + Custom Bands) ──
+                    // ── Full-Width Tactile Fader Console (Preamp + 10 Core Bands + Custom Bands) ──
                     styled_sub_group(ui)
                         .inner_margin(egui::Margin::symmetric(14, 14))
                         .show(ui, |ui| {
@@ -7114,39 +7148,37 @@ impl AudioPlayerApp {
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        ui.spacing_mut().item_spacing.x = 8.0;
 
-                                        // Preamp column (±24 dB Peace range)
-                                        ui.allocate_ui(egui::vec2(48.0, 198.0), |ui| {
+                                        // Preamp column (±24 dB range, tactile hardware fader)
+                                        ui.allocate_ui(egui::vec2(54.0, 224.0), |ui| {
                                             ui.vertical_centered(|ui| {
                                                 ui.label(
                                                     egui::RichText::new(format!(
                                                         "{:+.1}",
                                                         self.config.eq.preamp_db
                                                     ))
-                                                    .size(10.0)
+                                                    .size(12.0)
                                                     .monospace()
+                                                    .strong()
                                                     .color(status_warn()),
                                                 );
                                                 ui.add_space(6.0);
-                                                if ui
-                                                    .add(
-                                                        egui::Slider::new(
-                                                            &mut self.config.eq.preamp_db,
-                                                            -24.0..=24.0,
-                                                        )
-                                                        .vertical()
-                                                        .show_value(false),
-                                                    )
-                                                    .changed()
-                                                {
+                                                if vertical_eq_fader(
+                                                    ui,
+                                                    "eq_preamp_fader",
+                                                    &mut self.config.eq.preamp_db,
+                                                    -24.0..=24.0,
+                                                    status_warn(),
+                                                    156.0,
+                                                ) {
                                                     self.config.eq.preset_name = "Custom".into();
                                                     changed = true;
                                                 }
                                                 ui.add_space(6.0);
                                                 ui.label(
                                                     egui::RichText::new("PRE")
-                                                        .size(10.0)
+                                                        .size(12.0)
                                                         .monospace()
                                                         .strong()
                                                         .color(status_warn()),
@@ -7154,36 +7186,33 @@ impl AudioPlayerApp {
                                             });
                                         });
 
-                                        v_hairline(ui, 178.0);
+                                        v_hairline(ui, 198.0);
 
                                         for (i, &freq_label) in EQ_LABELS.iter().enumerate() {
                                             let is_sel =
                                                 self.eq_selected_band == EqBandSelection::Core(i);
-                                            ui.allocate_ui(egui::vec2(44.0, 198.0), |ui| {
+                                            ui.allocate_ui(egui::vec2(50.0, 224.0), |ui| {
                                                 ui.vertical_centered(|ui| {
                                                     let val = self.config.eq.bands_db[i];
                                                     ui.label(
                                                         egui::RichText::new(format!("{:+.1}", val))
-                                                            .size(10.0)
+                                                            .size(12.0)
                                                             .monospace()
                                                             .color(if val.abs() > 0.1 {
                                                                 accent_signal()
                                                             } else {
-                                                                text_muted()
+                                                                text_secondary()
                                                             }),
                                                     );
                                                     ui.add_space(6.0);
-                                                    if ui
-                                                        .add(
-                                                            egui::Slider::new(
-                                                                &mut self.config.eq.bands_db[i],
-                                                                -24.0..=24.0,
-                                                            )
-                                                            .vertical()
-                                                            .show_value(false),
-                                                        )
-                                                        .changed()
-                                                    {
+                                                    if vertical_eq_fader(
+                                                        ui,
+                                                        ("eq_core_fader", i),
+                                                        &mut self.config.eq.bands_db[i],
+                                                        -24.0..=24.0,
+                                                        accent_signal(),
+                                                        156.0,
+                                                    ) {
                                                         self.eq_selected_band =
                                                             EqBandSelection::Core(i);
                                                         self.config.eq.preset_name =
@@ -7196,8 +7225,9 @@ impl AudioPlayerApp {
                                                         .add(
                                                             egui::Label::new(
                                                                 egui::RichText::new(freq_label)
-                                                                    .size(10.0)
+                                                                    .size(12.0)
                                                                     .monospace()
+                                                                    .strong()
                                                                     .color(if is_sel {
                                                                         accent_signal()
                                                                     } else {
@@ -7216,20 +7246,20 @@ impl AudioPlayerApp {
                                         }
 
                                         if !self.config.eq.custom_bands.is_empty() {
-                                            v_hairline(ui, 178.0);
+                                            v_hairline(ui, 198.0);
                                             for idx in 0..self.config.eq.custom_bands.len() {
                                                 let lbl = self.config.eq.custom_bands[idx].label();
                                                 let val = self.config.eq.custom_bands[idx].gain_db;
                                                 let is_sel = self.eq_selected_band
                                                     == EqBandSelection::Custom(idx);
-                                                ui.allocate_ui(egui::vec2(50.0, 208.0), |ui| {
+                                                ui.allocate_ui(egui::vec2(56.0, 224.0), |ui| {
                                                     ui.vertical_centered(|ui| {
                                                         ui.label(
                                                             egui::RichText::new(format!(
                                                                 "{:+.1}",
                                                                 val
                                                             ))
-                                                            .size(10.0)
+                                                            .size(12.0)
                                                             .monospace()
                                                             .color(if is_sel {
                                                                 status_warn()
@@ -7238,21 +7268,18 @@ impl AudioPlayerApp {
                                                             }),
                                                         );
                                                         ui.add_space(6.0);
-                                                        if ui
-                                                            .add(
-                                                                egui::Slider::new(
-                                                                    &mut self
-                                                                        .config
-                                                                        .eq
-                                                                        .custom_bands[idx]
-                                                                        .gain_db,
-                                                                    -24.0..=24.0,
-                                                                )
-                                                                .vertical()
-                                                                .show_value(false),
-                                                            )
-                                                            .changed()
-                                                        {
+                                                        if vertical_eq_fader(
+                                                            ui,
+                                                            ("eq_custom_fader", idx),
+                                                            &mut self
+                                                                .config
+                                                                .eq
+                                                                .custom_bands[idx]
+                                                                .gain_db,
+                                                            -24.0..=24.0,
+                                                            status_warn(),
+                                                            156.0,
+                                                        ) {
                                                             self.eq_selected_band =
                                                                 EqBandSelection::Custom(idx);
                                                             self.config.eq.preset_name =
@@ -7265,7 +7292,7 @@ impl AudioPlayerApp {
                                                             .add(
                                                                 egui::Label::new(
                                                                     egui::RichText::new(&lbl)
-                                                                        .size(10.0)
+                                                                        .size(12.0)
                                                                         .monospace()
                                                                         .strong()
                                                                         .color(if is_sel {
@@ -7359,7 +7386,7 @@ impl AudioPlayerApp {
                                     bal_rect.center(),
                                     egui::Align2::CENTER_CENTER,
                                     bal_txt,
-                                    egui::FontId::monospace(10.5),
+                                    egui::FontId::monospace(12.0),
                                     text_primary(),
                                 );
                                 if bal_resp.hovered() {
@@ -7445,24 +7472,78 @@ impl AudioPlayerApp {
         );
 
         let plot = egui::Rect::from_min_max(
-            egui::pos2(rect.left() + 10.0, rect.top() + 20.0),
-            egui::pos2(rect.right() - 10.0, rect.bottom() - 14.0),
+            egui::pos2(rect.left() + 48.0, rect.top() + 26.0),
+            egui::pos2(rect.right() - 12.0, rect.bottom() - 22.0),
         );
         let mid_y = plot.center().y;
-        let scale_y = (plot.height() * 0.44) / 18.0;
+        let scale_y = (plot.height() * 0.45) / 18.0;
 
-        for db in [-12.0_f32, 0.0, 12.0] {
+        // Calibrated horizontal dB grid (+18, +12, +6, 0, -6, -12, -18 dB) with 12px labels
+        for db in [-18.0_f32, -12.0, -6.0, 0.0, 6.0, 12.0, 18.0] {
             let y = mid_y - db * scale_y;
+            if y < plot.top() - 2.0 || y > plot.bottom() + 2.0 {
+                continue;
+            }
+            let is_zero = db == 0.0;
             p.line_segment(
                 [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
-                egui::Stroke::new(1.0_f32, border_subtle()),
+                egui::Stroke::new(
+                    if is_zero { 1.4_f32 } else { 1.0_f32 },
+                    if is_zero {
+                        border_strong()
+                    } else {
+                        border_subtle()
+                    },
+                ),
             );
+            if matches!(db as i32, -12 | 0 | 12) {
+                let lbl = if db > 0.0 {
+                    format!("+{:.0}", db)
+                } else {
+                    format!("{:.0}", db)
+                };
+                p.text(
+                    egui::pos2(plot.left() - 6.0, y),
+                    egui::Align2::RIGHT_CENTER,
+                    lbl,
+                    egui::FontId::monospace(12.0),
+                    if is_zero {
+                        text_secondary()
+                    } else {
+                        text_muted()
+                    },
+                );
+            }
         }
 
         const N: usize = 96;
         let log_min = 20.0_f64.ln();
         let log_max = 20_000.0_f64.ln();
         let fs = 48_000.0_f64;
+
+        // Subtle vertical frequency gridlines + 12px axis labels
+        for &(hz, lbl) in &[
+            (31.0_f64, "31"),
+            (125.0, "125"),
+            (500.0, "500"),
+            (2_000.0, "2k"),
+            (8_000.0, "8k"),
+            (16_000.0, "16k"),
+        ] {
+            let frac = ((hz.ln() - log_min) / (log_max - log_min)) as f32;
+            let x = plot.left() + plot.width() * frac.clamp(0.0, 1.0);
+            p.line_segment(
+                [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+                egui::Stroke::new(1.0_f32, border_subtle().linear_multiply(0.65)),
+            );
+            p.text(
+                egui::pos2(x, rect.bottom() - 4.0),
+                egui::Align2::CENTER_BOTTOM,
+                lbl,
+                egui::FontId::monospace(12.0),
+                text_muted(),
+            );
+        }
 
         let mut dbs = [0.0_f32; N];
         let mut max_boost = 0.0_f32;
@@ -7506,33 +7587,33 @@ impl AudioPlayerApp {
         let final_peak = eff_pre + max_boost;
 
         let (peak_txt, peak_col) = if !self.config.eq.enabled {
-            ("BYPASSED".to_string(), text_muted())
+            ("Bypassed".to_string(), text_muted())
         } else if final_peak > 0.05 {
             (
-                format!("CLIP RISK {:+.1} dB · ENABLE NO-CLIP", final_peak),
+                format!("Clip Risk {:+.1} dB · Enable Auto-Limit", final_peak),
                 accent_signal(),
             )
         } else if self.config.eq.prevent_clipping && max_boost > 0.1 {
             (
-                format!("NO-CLIP AUTO PRE {:.1} dB · PEAK {:.1} dB", eff_pre, final_peak),
+                format!("Auto-Limit {:.1} dB · Peak {:.1} dB", eff_pre, final_peak),
                 status_active(),
             )
         } else {
-            (format!("SAFE · PEAK {:+.1} dB", final_peak), status_active())
+            (format!("Safe · Peak {:+.1} dB", final_peak), status_active())
         };
 
         p.text(
-            egui::pos2(rect.left() + 10.0, rect.top() + 5.0),
+            egui::pos2(rect.left() + 12.0, rect.top() + 6.0),
             egui::Align2::LEFT_TOP,
-            "TRUE BIQUAD RESPONSE (20 HZ – 20 KHZ)",
-            egui::FontId::monospace(8.5),
-            text_muted(),
+            "Frequency Response (dB)",
+            egui::FontId::proportional(12.0),
+            text_secondary(),
         );
         p.text(
-            egui::pos2(rect.right() - 10.0, rect.top() + 5.0),
+            egui::pos2(rect.right() - 12.0, rect.top() + 6.0),
             egui::Align2::RIGHT_TOP,
             peak_txt,
-            egui::FontId::monospace(8.5),
+            egui::FontId::monospace(12.0),
             peak_col,
         );
 
@@ -7596,7 +7677,7 @@ impl AudioPlayerApp {
                     egui::RichText::new(
                         "Paste any Equalizer APO / Oratory1990 / AutoEQ config to import, or copy your current Sonora EQ below.",
                     )
-                    .size(11.5)
+                    .size(12.0)
                     .color(text_secondary()),
                 );
                 ui.add_space(SPACE_SM);
@@ -7737,7 +7818,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                         ui.add_space(3.0);
                                         ui.label(
                                             egui::RichText::new(h.to_uppercase())
-                                                .size(10.5)
+                                                .size(12.0)
                                                 .monospace()
                                                 .strong()
                                                 .color(text_primary()),
@@ -7746,7 +7827,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                         ui.add_space(4.0);
                                         ui.label(
                                             egui::RichText::new(h.to_uppercase())
-                                                .size(11.0)
+                                                .size(12.0)
                                                 .monospace()
                                                 .strong()
                                                 .color(accent_signal()),
@@ -7805,7 +7886,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                                     ui.add(
                                                         egui::Label::new(
                                                             egui::RichText::new(bullet)
-                                                                .size(11.8)
+                                                                .size(12.0)
                                                                 .color(text_secondary()),
                                                         )
                                                         .wrap(),
@@ -7817,7 +7898,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                         ui.add(
                                             egui::Label::new(
                                                 egui::RichText::new(line)
-                                                    .size(11.8)
+                                                    .size(12.0)
                                                     .color(text_secondary()),
                                             )
                                             .wrap(),
@@ -7941,18 +8022,18 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                     "INSTALLED · v{}",
                                     CURRENT_VERSION
                                 ))
-                                .size(10.5)
+                                .size(12.0)
                                 .monospace()
                                 .color(text_primary()),
                             );
                             ui.label(
                                 egui::RichText::new("·")
-                                    .size(10.5)
+                                    .size(12.0)
                                     .color(text_muted()),
                             );
                             ui.label(
                                 egui::RichText::new(GITHUB_REPO)
-                                    .size(10.5)
+                                    .size(12.0)
                                     .monospace()
                                     .color(text_secondary()),
                             );
@@ -7964,7 +8045,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                             "CHECKED · {}",
                                             last_checked_str
                                         ))
-                                        .size(10.0)
+                                        .size(12.0)
                                         .monospace()
                                         .color(text_muted()),
                                     );
@@ -7985,7 +8066,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                             .checkbox(
                                 &mut self.config.auto_update.enabled,
                                 egui::RichText::new("Automatically check for updates on startup")
-                                    .size(11.5)
+                                    .size(12.0)
                                     .color(text_primary()),
                             )
                             .changed()
@@ -8000,7 +8081,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                     egui::RichText::new(
                                         "Download new Windows installers automatically in the background",
                                     )
-                                    .size(11.5)
+                                    .size(12.0)
                                     .color(text_primary()),
                                 ),
                             )
@@ -8019,7 +8100,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                             egui::RichText::new(
                                 "Click Check Now to query GitHub Releases for the latest Sonora build.",
                             )
-                            .size(11.5)
+                            .size(12.0)
                             .color(text_secondary()),
                         );
                     }
@@ -8028,7 +8109,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                             ui.spinner();
                             ui.label(
                                 egui::RichText::new("Querying GitHub Releases…")
-                                    .size(11.5)
+                                    .size(12.0)
                                     .color(text_secondary()),
                             );
                         });
@@ -8039,7 +8120,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                 "You are running the latest version of Sonora (v{}).",
                                 latest_version
                             ))
-                            .size(11.5)
+                            .size(12.0)
                             .color(status_active()),
                         );
                     }
@@ -8047,7 +8128,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(format!("Update check error: {}", msg))
-                                    .size(11.5)
+                                    .size(12.0)
                                     .color(status_danger()),
                             )
                             .wrap(),
@@ -8061,7 +8142,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                     "Launching Sonora v{} installer and restarting…",
                                     version
                                 ))
-                                .size(11.5)
+                                .size(12.0)
                                 .color(status_active()),
                             );
                         });
@@ -8088,7 +8169,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                             |ui| {
                                                 ui.label(
                                                     egui::RichText::new(&release.published_date)
-                                                        .size(10.0)
+                                                        .size(12.0)
                                                         .monospace()
                                                         .color(text_muted()),
                                                 );
@@ -8105,7 +8186,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                             ui.add(
                                                 egui::Label::new(
                                                     egui::RichText::new(&release.notes)
-                                                        .size(11.0)
+                                                        .size(12.0)
                                                         .color(text_secondary()),
                                                 )
                                                 .wrap(),
@@ -8159,7 +8240,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                     };
                                     ui.label(
                                         egui::RichText::new(prog_lbl)
-                                            .size(10.0)
+                                            .size(12.0)
                                             .monospace()
                                             .color(text_muted()),
                                     );
@@ -8382,7 +8463,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(
-                                    "Load self-contained plugin folders (manifest.json) for real-time 64-bit DSP graphs, native C-ABI .dll/.so processors, custom lyrics providers, and playback hooks. Bypassed automatically during bit-exact DoP.",
+                                    "Load plugin folders (manifest.json) to add custom audio effects, native .dll plugins, lyrics sources, or playback hooks. Automatically bypassed during Direct DSD playback.",
                                 )
                                 .size(12.0)
                                 .color(text_secondary()),
@@ -8565,7 +8646,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                         |ui| {
                                             ui.label(
                                                 egui::RichText::new(format!("{:02}", idx + 1))
-                                                    .size(10.0)
+                                                    .size(12.0)
                                                     .monospace()
                                                     .color(text_muted()),
                                             );
@@ -8596,7 +8677,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                                     "v{} · {}",
                                                     plugin.version, plugin.author
                                                 ))
-                                                .size(10.0)
+                                                .size(12.0)
                                                 .monospace()
                                                 .color(text_muted()),
                                             );
@@ -8608,7 +8689,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                         ui.add(
                                             egui::Label::new(
                                                 egui::RichText::new(&plugin.description)
-                                                    .size(11.5)
+                                                    .size(12.0)
                                                     .color(text_secondary()),
                                             )
                                             .wrap(),
@@ -8619,20 +8700,32 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(&plugin.capabilities_summary)
-                                                .size(9.5)
-                                                .monospace()
+                                                .size(12.0)
                                                 .color(text_muted()),
                                         )
                                         .wrap(),
                                     );
 
+                                    if plugin.requires_consent && !plugin.consent_ok {
+                                        ui.add_space(6.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(
+                                                    "Confirmation required before this plugin can run (uses native code, commands, or webhooks).",
+                                                )
+                                                .size(12.0)
+                                                .color(status_warn()),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+
                                     if let Some(ref err) = plugin.error {
                                         ui.add_space(6.0);
                                         ui.add(
                                             egui::Label::new(
-                                                egui::RichText::new(format!("ERROR · {}", err))
-                                                    .size(10.5)
-                                                    .monospace()
+                                                egui::RichText::new(format!("Error · {}", err))
+                                                    .size(12.0)
                                                     .color(status_danger()),
                                             )
                                             .wrap(),
@@ -8648,9 +8741,12 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                         egui::vec2(SPACE_SM, SPACE_XS),
                                         |ui| {
                                             let toggle_lbl = if plugin.enabled {
-                                                "ACTIVE"
+                                                "Active"
+                                            } else if plugin.requires_consent && !plugin.consent_ok
+                                            {
+                                                "Review & Enable"
                                             } else {
-                                                "BYPASSED"
+                                                "Bypassed"
                                             };
                                             if ui
                                                 .add_enabled_ui(!is_err, |ui| {
@@ -8774,7 +8870,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(line)
-                                            .size(10.0)
+                                            .size(12.0)
                                             .monospace()
                                             .color(text_secondary()),
                                     )
@@ -8790,7 +8886,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                         if self.show_plugin_author_spec {
                             "▾ HIDE AUTHORING SPEC"
                         } else {
-                            "▸ SHOW MANIFEST & C-ABI SPEC"
+                            "▸ Show Plugin Developer Guide"
                         },
                         None,
                     )
@@ -8819,7 +8915,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(spec_txt)
-                                        .size(10.0)
+                                        .size(12.0)
                                         .monospace()
                                         .color(text_secondary()),
                                 )
@@ -9101,7 +9197,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                 egui::pos2(pos_rect.right(), pos_rect.center().y),
                                 egui::Align2::RIGHT_CENTER,
                                 format_time(pos),
-                                egui::FontId::monospace(11.0),
+                                egui::FontId::monospace(12.0),
                                 text_primary(),
                             );
 
@@ -9189,7 +9285,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                 egui::pos2(dur_rect.left(), dur_rect.center().y),
                                 egui::Align2::LEFT_CENTER,
                                 format_time(dur),
-                                egui::FontId::monospace(11.0),
+                                egui::FontId::monospace(12.0),
                                 text_secondary(),
                             );
 
@@ -9305,7 +9401,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                 egui::pos2(vol_rect.right(), vol_rect.center().y),
                                 egui::Align2::RIGHT_CENTER,
                                 vol_text,
-                                egui::FontId::monospace(10.5),
+                                egui::FontId::monospace(12.0),
                                 text_primary(),
                             );
 
@@ -9360,7 +9456,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                             );
                                             ui.label(
                                                 egui::RichText::new(dsp_lbl)
-                                                    .size(10.0)
+                                                    .size(12.0)
                                                     .monospace()
                                                     .strong()
                                                     .color(text_primary()),
@@ -9407,7 +9503,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                 egui::pos2(c.x, c.y - 8.0),
                 egui::Align2::CENTER_CENTER,
                 "DIRECT DSD · DoP v1.1 BIT-EXACT PASSTHROUGH",
-                egui::FontId::monospace(11.5),
+                egui::FontId::monospace(12.0),
                 text_primary(),
             );
             let spec = format!(
@@ -9421,35 +9517,35 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                 egui::pos2(c.x, c.y + 12.0),
                 egui::Align2::CENTER_CENTER,
                 spec,
-                egui::FontId::monospace(10.0),
+                egui::FontId::monospace(12.0),
                 status_active(),
             );
             p.text(
                 egui::pos2(c.x, c.y + 30.0),
                 egui::Align2::CENTER_CENTER,
                 "Software DSP, EQ, Volume & FFT Bypassed for Bit-Exact Hardware DSD Lock",
-                egui::FontId::proportional(11.0),
+                egui::FontId::proportional(12.0),
                 text_muted(),
             );
             return;
         }
 
-        let left_gutter = 36.0_f32;
-        let top_pad = 20.0_f32;
-        let bot_pad = 18.0_f32;
-        let right_pad = 10.0_f32;
+        let left_gutter = 42.0_f32;
+        let top_pad = 22.0_f32;
+        let bot_pad = 22.0_f32;
+        let right_pad = 12.0_f32;
         let plot = egui::Rect::from_min_max(
             egui::pos2(rect.left() + left_gutter, rect.top() + top_pad),
             egui::pos2(rect.right() - right_pad, rect.bottom() - bot_pad),
         );
         let max_h = plot.height().max(12.0);
 
-        // Calibrated dBFS axis + horizontal grid
+        // Calibrated dBFS axis + horizontal grid (12px minimum)
         p.text(
-            egui::pos2(plot.left() - 5.0, rect.top() + 4.0),
+            egui::pos2(plot.left() - 6.0, rect.top() + 4.0),
             egui::Align2::RIGHT_TOP,
             "dBFS",
-            egui::FontId::monospace(8.5),
+            egui::FontId::monospace(12.0),
             axis_col,
         );
         let db_ticks: [i32; 4] = [0, -20, -40, -60];
@@ -9460,13 +9556,15 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                 [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
                 egui::Stroke::new(1.0_f32, grid_col),
             );
-            p.text(
-                egui::pos2(plot.left() - 5.0, y),
-                egui::Align2::RIGHT_CENTER,
-                format!("{}", db),
-                egui::FontId::monospace(8.5),
-                axis_col,
-            );
+            if matches!(db, 0 | -30 | -60) || i == 0 || i == 3 {
+                p.text(
+                    egui::pos2(plot.left() - 6.0, y),
+                    egui::Align2::RIGHT_CENTER,
+                    format!("{}", db),
+                    egui::FontId::monospace(12.0),
+                    axis_col,
+                );
+            }
         }
 
         let bar_slot = (plot.width() / SPECTRUM_BANDS as f32).max(2.0);
@@ -9544,7 +9642,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                 egui::pos2(tx, rect.bottom() - 4.0),
                 egui::Align2::CENTER_BOTTOM,
                 lbl,
-                egui::FontId::monospace(8.5),
+                egui::FontId::monospace(12.0),
                 axis_col,
             );
         }
@@ -9555,8 +9653,8 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
 
         if spectrum_standby {
             let cap_galley = p.layout_no_wrap(
-                "STANDBY · PRESS PLAY FOR LIVE FFT".to_string(),
-                egui::FontId::monospace(10.0),
+                "Standby · Press Play for live spectrum".to_string(),
+                egui::FontId::proportional(12.0),
                 text_muted(),
             );
             let pill_size = cap_galley.size() + egui::vec2(26.0, 10.0);
@@ -9601,7 +9699,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                 egui::pos2(rect.right() - 10.0, rect.top() + 4.0),
                 egui::Align2::RIGHT_TOP,
                 readout,
-                egui::FontId::monospace(9.0),
+                egui::FontId::monospace(12.0),
                 text_primary(),
             );
         }
@@ -9636,7 +9734,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                     egui::vec2(34.0, 14.0),
                     egui::Label::new(
                         egui::RichText::new(format!("{:<4}", lbl))
-                            .size(10.0)
+                            .size(12.0)
                             .monospace()
                             .strong()
                             .color(text_secondary()),
@@ -9724,7 +9822,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                         } else {
                             format!("{:>4.0} dB", db)
                         })
-                        .size(10.0)
+                        .size(12.0)
                         .monospace()
                         .color(text_muted()),
                     ),
@@ -9741,7 +9839,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                 cap_rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "IDLE · -∞ dBFS · STANDBY",
-                egui::FontId::monospace(9.5),
+                egui::FontId::monospace(12.0),
                 text_muted(),
             );
         }
@@ -9844,7 +9942,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(detail)
-                            .size(11.5)
+                            .size(12.0)
                             .color(text_secondary()),
                     )
                     .wrap(),
@@ -9860,7 +9958,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                         let del_resp = ui.add(
                             egui::Button::new(
                                 egui::RichText::new("DELETE PLAYLIST")
-                                    .size(10.5)
+                                    .size(12.0)
                                     .monospace()
                                     .strong()
                                     .color(on_status_danger()),
@@ -9965,22 +10063,25 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                 ui.add_space(SPACE_LG);
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("ENABLE")
-                                        .size(10.5)
-                                        .monospace()
-                                        .strong()
-                                        .color(text_primary()),
-                                )
-                                .min_size(egui::vec2(0.0, CONTROL_H_COMPACT)),
+                        let enable_resp = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new("Enable Plugin")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(on_accent_signal()),
                             )
-                            .clicked()
-                        {
+                            .min_size(egui::vec2(0.0, CONTROL_H_COMPACT))
+                            .fill(accent_signal())
+                            .stroke(egui::Stroke::new(1.0_f32, accent_signal()))
+                            .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL)),
+                        );
+                        if enable_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if enable_resp.clicked() {
                             confirm = true;
                         }
-                        if ghost_button(ui, "CANCEL", None).clicked() {
+                        if ghost_button(ui, "Cancel", None).clicked() {
                             cancel = true;
                         }
                     });
@@ -10126,7 +10227,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                             .checkbox(
                                 &mut self.config.hotkeys.global_enabled,
                                 egui::RichText::new("Global System-Wide Hotkeys")
-                                    .size(11.5)
+                                    .size(12.0)
                                     .color(text_primary()),
                             )
                             .on_hover_text(
@@ -10141,7 +10242,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                             .checkbox(
                                 &mut self.config.hotkeys.media_keys_enabled,
                                 egui::RichText::new("Hardware Media Keys (Play · Next · Prev · Stop)")
-                                    .size(11.5)
+                                    .size(12.0)
                                     .color(text_primary()),
                             )
                             .on_hover_text(
@@ -10156,7 +10257,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                             .checkbox(
                                 &mut self.config.hotkeys.show_toast_on_hotkey,
                                 egui::RichText::new("Toast Feedback")
-                                    .size(11.5)
+                                    .size(12.0)
                                     .color(text_secondary()),
                             )
                             .on_hover_text("Show status notification when toggling modes via hotkey")
@@ -10172,7 +10273,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                             egui::RichText::new(
                                 "System-wide global hotkeys are active on Windows builds; in-app shortcuts work everywhere.",
                             )
-                            .size(10.5)
+                            .size(12.0)
                             .color(text_muted()),
                         );
                     } else if !status.failed_actions.is_empty()
@@ -10192,7 +10293,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                 "OS CONFLICT (CLAIMED BY ANOTHER APP): {}",
                                 parts.join(" · ")
                             ))
-                            .size(10.0)
+                            .size(12.0)
                             .monospace()
                             .color(status_danger()),
                         );
@@ -10220,7 +10321,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                         scope_txt,
                                         rec_action.label().to_uppercase()
                                     ))
-                                    .size(11.0)
+                                    .size(12.0)
                                     .monospace()
                                     .strong()
                                     .color(accent_signal()),
@@ -10243,7 +10344,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                                         "Press any key or combination · Backspace to unbind · Esc to cancel"
                                     },
                                 )
-                                .size(10.5)
+                                .size(12.0)
                                 .color(text_secondary()),
                             );
                             if rec_scope == HotkeyScope::Global {
@@ -10308,7 +10409,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                             ui.horizontal(|ui| {
                                 ui.label(
                                     egui::RichText::new(cat.index_label())
-                                        .size(10.0)
+                                        .size(12.0)
                                         .monospace()
                                         .strong()
                                         .color(accent_signal()),
@@ -10462,7 +10563,7 @@ Filter 6: ON HSC Fc 10000 Hz Gain 2.0 dB Q 0.71"
                         egui::RichText::new(
                             "Click any keycap to rebind · Green accent = registered globally with OS",
                         )
-                        .size(10.5)
+                        .size(12.0)
                         .color(text_muted()),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -11332,8 +11433,7 @@ fn editorial_text(text: &str, size: f32, color: egui::Color32) -> egui::RichText
 
 fn swiss_kicker(text: &str, color: egui::Color32) -> egui::RichText {
     egui::RichText::new(text)
-        .size(10.0)
-        .monospace()
+        .size(12.0)
         .strong()
         .color(color)
 }
@@ -11368,14 +11468,14 @@ fn swiss_module(
             ui.spacing_mut().item_spacing.x = SPACE_SM;
             ui.label(
                 egui::RichText::new(index)
-                    .size(10.0)
+                    .size(12.0)
                     .monospace()
                     .strong()
                     .color(accent_signal()),
             );
             ui.label(
                 egui::RichText::new("/")
-                    .size(10.0)
+                    .size(12.0)
                     .monospace()
                     .color(text_muted()),
             );
@@ -11494,8 +11594,7 @@ fn secondary_button(
     let resp = ui.add(
         egui::Button::new(
             egui::RichText::new(text)
-                .size(10.5)
-                .monospace()
+                .size(12.0)
                 .strong()
                 .color(fg),
         )
@@ -11523,7 +11622,7 @@ fn dsp_quick_button(
     };
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_string(), egui::FontId::monospace(10.0), fg);
+        .layout_no_wrap(text.to_string(), egui::FontId::proportional(12.0), fg);
     let dot_w = if dot_accent.is_some() { 12.0 } else { 0.0 };
     let w = 10.0 + dot_w + galley.size().x + 10.0;
     let (rect, resp) =
@@ -11587,7 +11686,7 @@ fn ghost_button(
     let fg = accent.unwrap_or(text_secondary());
     let border = accent.map(|c| c.linear_multiply(0.7)).unwrap_or(border_subtle());
     let resp = ui.add(
-        egui::Button::new(egui::RichText::new(text).size(10.5).monospace().color(fg))
+        egui::Button::new(egui::RichText::new(text).size(12.0).color(fg))
             .min_size(egui::vec2(0.0, CONTROL_H_COMPACT))
             .fill(bg_control())
             .stroke(egui::Stroke::new(1.0_f32, border))
@@ -11652,7 +11751,7 @@ fn toggle_chip_fixed(
     } else {
         (text_secondary(), bg_control(), border_subtle())
     };
-    let mut rt = egui::RichText::new(text).size(10.5).monospace().color(fg);
+    let mut rt = egui::RichText::new(text).size(12.0).color(fg);
     if selected {
         rt = rt.strong();
     }
@@ -11670,18 +11769,142 @@ fn toggle_chip_fixed(
     resp
 }
 
+/// Tactile hardware vertical EQ fader with visible 4px recessed track, center-out active fill,
+/// calibrated dB ticks, brushed 30×14px handle cap, and double-click to reset to 0.0 dB.
+fn vertical_eq_fader(
+    ui: &mut egui::Ui,
+    id_source: impl std::hash::Hash,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    accent: egui::Color32,
+    height: f32,
+) -> bool {
+    let min_v = *range.start();
+    let max_v = *range.end();
+    let span = (max_v - min_v).max(1e-3);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(38.0, height), egui::Sense::click_and_drag());
+    let _ = ui.make_persistent_id(id_source);
+
+    let mut changed = false;
+    let pad_y = 12.0_f32;
+    let top_y = rect.top() + pad_y;
+    let bot_y = rect.bottom() - pad_y;
+    let track_h = (bot_y - top_y).max(1.0);
+
+    if resp.double_clicked() {
+        let zero = 0.0_f32.clamp(min_v, max_v);
+        if (*value - zero).abs() > 1e-4 {
+            *value = zero;
+            changed = true;
+        }
+    } else if resp.dragged() || resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let norm = (1.0 - ((pos.y - top_y) / track_h)).clamp(0.0, 1.0);
+            let raw = min_v + norm * span;
+            let snapped = (raw * 2.0).round() * 0.5;
+            if (*value - snapped).abs() > 1e-4 {
+                *value = snapped;
+                changed = true;
+            }
+        }
+    }
+
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+
+    let p = ui.painter_at(rect);
+    let cx = rect.center().x;
+    let zero_norm = ((0.0 - min_v) / span).clamp(0.0, 1.0);
+    let mid_y = bot_y - zero_norm * track_h;
+
+    // Calibrated scale ticks (+24, +12, 0, -12, -24 dB)
+    for step in -2..=2 {
+        let frac = (step + 2) as f32 / 4.0;
+        let ty = bot_y - frac * track_h;
+        let half_w = if step == 0 { 13.0 } else { 8.0 };
+        p.line_segment(
+            [egui::pos2(cx - half_w, ty), egui::pos2(cx + half_w, ty)],
+            egui::Stroke::new(
+                if step == 0 { 1.6_f32 } else { 1.0_f32 },
+                if step == 0 {
+                    border_strong()
+                } else {
+                    border_subtle()
+                },
+            ),
+        );
+    }
+
+    // High-contrast recessed track slot (4px wide)
+    let track_rect = egui::Rect::from_center_size(
+        egui::pos2(cx, (top_y + bot_y) * 0.5),
+        egui::vec2(5.0, track_h),
+    );
+    p.rect_filled(track_rect, egui::CornerRadius::same(2), bg_chassis());
+    p.rect_stroke(
+        track_rect,
+        egui::CornerRadius::same(2),
+        egui::Stroke::new(1.0_f32, border_strong()),
+        egui::StrokeKind::Inside,
+    );
+
+    // Active fill from 0 dB center to handle position
+    let norm = ((*value - min_v) / span).clamp(0.0, 1.0);
+    let knob_y = bot_y - norm * track_h;
+    if (knob_y - mid_y).abs() > 1.0 {
+        let fill_rect = egui::Rect::from_min_max(
+            egui::pos2(cx - 2.0, knob_y.min(mid_y)),
+            egui::pos2(cx + 2.0, knob_y.max(mid_y)),
+        );
+        p.rect_filled(fill_rect, egui::CornerRadius::same(2), accent);
+    }
+
+    // Tactile brushed hardware fader cap (30×14 px)
+    let cap_rect = egui::Rect::from_center_size(egui::pos2(cx, knob_y), egui::vec2(30.0, 14.0));
+    let is_hot = resp.hovered() || resp.dragged();
+    let is_non_zero = value.abs() > 0.1;
+    p.rect_filled(
+        cap_rect,
+        egui::CornerRadius::same(3),
+        if is_hot { bg_control_hover() } else { bg_card() },
+    );
+    p.rect_stroke(
+        cap_rect,
+        egui::CornerRadius::same(3),
+        egui::Stroke::new(
+            if is_hot { 1.6_f32 } else { 1.3_f32 },
+            if is_hot || is_non_zero {
+                accent
+            } else {
+                border_strong()
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    p.line_segment(
+        [
+            egui::pos2(cx - 8.0, knob_y),
+            egui::pos2(cx + 8.0, knob_y),
+        ],
+        egui::Stroke::new(1.8_f32, text_primary()),
+    );
+
+    resp.on_hover_text("Drag to adjust · Double-click to reset to 0.0 dB");
+    changed
+}
+
 /// Borderless / recessed read-only telemetry stamp — visually distinct from interactive buttons.
 fn stamp_tag(ui: &mut egui::Ui, text: &str, fg: egui::Color32) {
     egui::Frame::new()
         .fill(bg_well())
         .corner_radius(egui::CornerRadius::same(RADIUS_CONTROL))
         .stroke(egui::Stroke::NONE)
-        .inner_margin(egui::Margin::symmetric(7, 3))
+        .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.label(
                 egui::RichText::new(text)
-                    .size(9.5)
-                    .monospace()
+                    .size(12.0)
                     .strong()
                     .color(fg),
             );
@@ -11872,10 +12095,10 @@ fn hotkey_cap_button(
         border_subtle()
     };
     ui.add_sized(
-        egui::vec2(width, 24.0),
+        egui::vec2(width, 28.0),
         egui::Button::new(
             egui::RichText::new(text)
-                .size(10.5)
+                .size(12.0)
                 .monospace()
                 .strong()
                 .color(fg),

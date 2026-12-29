@@ -7,6 +7,7 @@
 //! signatures, and PE headers, and launches a silent in-place upgrade that
 //! automatically restarts Sonora.
 
+#[cfg(not(target_os = "android"))]
 use crate::update_trust::{
     sidecar_path, verify_staged_update_artifact, verify_update_artifact_with_embedded_key,
     MAX_SIDECAR_BYTES,
@@ -25,15 +26,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CURRENT_RELEASE_TITLE: &str =
-    "Sonora v1.2.4 — Spacious Mobile UI Overhaul & Breathing Room";
-pub const CURRENT_RELEASE_NOTES: &str = r###"## Android Mobile UI Overhaul
-- **Open-Canvas Now Playing**: Removed the heavy outer box around the hero deck, enlarged album artwork to 228 dp, gave the 64 dp Play/Pause dial and transport controls wide breathing room with zero colliding borders, and moved the `IN / DSP / OUT` patchbay into its own clean studio card.
-- **Unified Scrolling Playlists & Roomier Track Rows**: Converted Playlists into a single smooth-scrolling list so headers scroll away while browsing, combined the switcher and actions cleanly, and moved track durations to the subtitle metadata line—freeing 50+ dp for track titles.
-- **Streamlined Lyrics Toolbar**: Replaced the stacked multi-row button header with a single crisp 3-action bar (`UPLOAD`, `FETCH`, `EDIT`) plus a collapsible `SYNC & SIZE` bar, giving the lyrics reading surface significantly more screen height and line spacing.
-- **De-Cramped DSP, Plugins & Mix/EQ**: Eliminated triple-nested bordered boxes (flattening the 10-Band EQ controls inside its module card), widened EQ vertical faders (62×176 dp), refined chips and buttons to sleek 40–42 dp visuals with full 48 dp touch targets, increased screen margins to 20 dp, and simplified the top bar & mini transport bar with a live progress hairline.
+    "Sonora v1.2.5 — Signed Updates, Plugin Security & Desktop UI Readability";
+pub const CURRENT_RELEASE_NOTES: &str = r###"## Security & Safer Updates
+- **Cryptographically Signed Updates (Windows & Android)**: Every installer and APK download is verified fail-closed against a published SHA-256 digest and Ed25519 minisign signature before staging and again before installation.
+- **Safer Auto-Download Default**: Background auto-download is now off by default on both Desktop and Android (update checks remain on, and you can opt back in anytime inside Software Updates).
+- **Plugin Protections**: Native plugin libraries and now-playing file writes are confined strictly inside each plugin folder (blocking `..`, absolute paths, and symlink/dangling-symlink escapes), webhooks require HTTPS, and plugins requesting native code, commands, or webhooks require explicit confirmation (re-prompting if capabilities change).
 
-## Windows Desktop
-- Includes all v1.2.3 Atelier R1 WCAG AA contrast, Windows-honest title bar, and Studio Reference visual updates.
+## Windows Desktop UI Overhaul
+- **12 px Minimum Font & Calmer Hierarchy**: Raised all small 8–11 px text labels to a 12 px minimum floor with cleaner proportional typography on controls and plain-English labels.
+- **Collapsible Library & Full-Width Settings Tabs**: Added a `Library` toggle to hide/show the left sidebar anytime, and automatically hide the right Lyrics sidebar on settings tabs (`Upsampler`, `Multi-Channel`, `EQ`, `Plugins`) so controls never squeeze or wrap.
+- **Larger Now Playing Art & Overhauled EQ**: Enlarged Now Playing album artwork to 224 px, tightened the spectrum well and made Signal Chain details collapsible, replaced tiny vertical EQ sliders with custom tactile 30×14 px hardware faders (double-click to reset), and added a calibrated dB & frequency grid to the EQ response curve.
 "###;
 pub const GITHUB_REPO: &str = "ananasviktor148/sonora";
 pub const GITHUB_RELEASES_API: &str =
@@ -615,6 +617,30 @@ fn download_release_blocking(
         return;
     }
 
+    // Fail fast before downloading the multi-MB installer if required trust metadata or key is missing
+    if let Err(e) = crate::update_trust::production_public_key() {
+        if let Ok(mut st) = state_arc.lock() {
+            *st = UpdateState::Error(e);
+        }
+        return;
+    }
+    if release.sha256_url.is_none() {
+        if let Ok(mut st) = state_arc.lock() {
+            *st = UpdateState::Error(
+                "Release is missing the SHA-256 digest file; refusing to download.".to_string(),
+            );
+        }
+        return;
+    }
+    if release.minisig_url.is_none() {
+        if let Ok(mut st) = state_arc.lock() {
+            *st = UpdateState::Error(
+                "Release is missing the minisign signature file; refusing to download.".to_string(),
+            );
+        }
+        return;
+    }
+
     if let Err(e) = fs::create_dir_all(updates_dir) {
         if let Ok(mut st) = state_arc.lock() {
             *st = UpdateState::Error(format!("Could not create updates folder: {}", e));
@@ -838,13 +864,15 @@ fn download_trusted_sidecar(
     if !is_trusted_download_url(resp.url().as_str()) {
         return Err("Update sidecar redirected to untrusted host.".to_string());
     }
-    let bytes = resp
-        .bytes()
+    let mut bytes = Vec::new();
+    let limit = (MAX_SIDECAR_BYTES + 1) as u64;
+    resp.take(limit)
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("Could not read update sidecar: {}", e))?;
     if bytes.len() > MAX_SIDECAR_BYTES {
         return Err("Update sidecar file is too large.".to_string());
     }
-    String::from_utf8(bytes.to_vec()).map_err(|_| "Update sidecar is not valid UTF-8.".to_string())
+    String::from_utf8(bytes).map_err(|_| "Update sidecar is not valid UTF-8.".to_string())
 }
 
 /// Open a URL in the system default web browser.
